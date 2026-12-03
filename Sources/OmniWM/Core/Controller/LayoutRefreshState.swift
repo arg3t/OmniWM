@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -45,6 +45,7 @@ struct LayoutRefreshState {
     var lastParkAuditTime: CFTimeInterval = 0
     var trailingAuditTask: Task<Void, Never>?
     var refreshRateByDisplay: [CGDirectDisplayID: Double] = [:]
+    var backingScaleByDisplay: [CGDirectDisplayID: CGFloat]?
     var closingAnimationsByDisplay: [CGDirectDisplayID: [Int: ClosingAnimation]] = [:]
     var screenChangeObserver: NSObjectProtocol?
     var hasCompletedInitialRefresh: Bool = false

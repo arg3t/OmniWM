@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -11,6 +11,10 @@ extension WindowModel {
 
         init(model: WindowModel) {
             self.model = model
+        }
+
+        var count: Int {
+            model.entries.count
         }
 
         func handle(for token: WindowToken) -> WindowHandle? {
@@ -52,23 +56,61 @@ extension WindowModel {
             model.windows(in: workspace)
         }
 
+        func tokens(in workspace: WorkspaceDescriptor.ID) -> [WindowToken] {
+            model.tokens(in: workspace)
+        }
+
+        func forEachToken(in workspace: WorkspaceDescriptor.ID, _ body: (WindowToken) -> Void) {
+            model.forEachToken(in: workspace, body)
+        }
+
+        func forEachToken(_ body: (WindowToken) -> Void) {
+            model.forEachToken(body)
+        }
+
+        func collectStandardWindowTokens(into tokens: inout [WindowToken]) {
+            model.collectStandardWindowTokens(into: &tokens)
+        }
+
         func windowCount(in workspace: WorkspaceDescriptor.ID) -> Int {
             model.windowCount(in: workspace)
+        }
+
+        func tokens(in workspace: WorkspaceDescriptor.ID, mode: TrackedWindowMode) -> [WindowToken] {
+            model.tokens(in: workspace, mode: mode)
         }
 
         func windows(in workspace: WorkspaceDescriptor.ID, mode: TrackedWindowMode) -> [WindowState] {
             model.windows(in: workspace, mode: mode)
         }
 
-        func firstWindow(
+        func forEachWindow(
             in workspace: WorkspaceDescriptor.ID,
             mode: TrackedWindowMode,
-            where predicate: (WindowState) -> Bool
-        ) -> WindowState? {
+            _ body: (borrowing WindowState) -> Void
+        ) {
             for token in model.tokens(in: workspace, mode: mode) {
-                if let entry = model.entry(for: token), predicate(entry) {
-                    return entry
+                if let entry = model.entry(for: token) {
+                    body(entry)
                 }
+            }
+        }
+
+        func forEachWindowForLayoutSnapshot(
+            in workspace: WorkspaceDescriptor.ID,
+            mode: TrackedWindowMode,
+            _ body: (borrowing WindowState) -> Void
+        ) {
+            model.forEachWindowForLayoutSnapshot(in: workspace, mode: mode, body)
+        }
+
+        func firstToken(
+            in workspace: WorkspaceDescriptor.ID,
+            mode: TrackedWindowMode,
+            where predicate: (borrowing WindowState) -> Bool
+        ) -> WindowToken? {
+            for token in model.tokens(in: workspace, mode: mode) where model.withEntry(token, predicate) == true {
+                return token
             }
             return nil
         }
@@ -77,12 +119,28 @@ extension WindowModel {
             model.allEntries()
         }
 
+        func reconcileWindowSnapshots() -> [ReconcileWindowSnapshot] {
+            model.reconcileWindowSnapshots()
+        }
+
         func allEntries(mode: TrackedWindowMode) -> [WindowState] {
             model.allEntries(mode: mode)
         }
 
         func workspace(for token: WindowToken) -> WorkspaceDescriptor.ID? {
             model.workspace(for: token)
+        }
+
+        func withEntry<Result>(_ token: WindowToken, _ read: (borrowing WindowState) -> Result) -> Result? {
+            model.withEntry(token, read)
+        }
+
+        func tiledAdmission(of token: WindowToken, in workspace: WorkspaceDescriptor.ID) -> UInt64? {
+            model.withEntry(token) { $0.workspaceId == workspace && $0.mode == .tiling ? $0.admission : nil } ?? nil
+        }
+
+        func withEntry<Result>(forWindowId windowId: Int, _ read: (borrowing WindowState) -> Result) -> Result? {
+            model.withEntry(forWindowId: windowId, read)
         }
 
         func mode(for token: WindowToken) -> TrackedWindowMode? {
@@ -143,6 +201,23 @@ extension WindowModel {
 
         func observedSizeEvidence(for token: WindowToken) -> ObservedSizeEvidence? {
             model.observedSizeEvidence(for: token)
+        }
+    }
+}
+
+extension WindowModel {
+    static func scanStandardWindowTokens(
+        _ entries: inout [WindowToken: WindowState], into tokens: inout [WindowToken]
+    ) {
+        func isStandard(_ entry: inout WindowState) -> Bool {
+            entry.layoutReason == .standard
+        }
+        tokens.removeAll(keepingCapacity: true)
+        tokens.reserveCapacity(entries.count)
+        var index = entries.startIndex
+        while index != entries.endIndex {
+            if isStandard(&entries.values[index]) { tokens.append(entries.keys[index]) }
+            entries.formIndex(after: &index)
         }
     }
 }

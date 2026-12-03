@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Foundation
@@ -158,7 +158,10 @@ final class NiriSingleWindowRemovalTests: XCTestCase {
         XCTAssertEqual(plan.sessionPatch.viewportState?.viewOffset, 0)
 
         let frameChange = try XCTUnwrap(plan.diff.frameChanges.first { $0.token == firstToken })
-        XCTAssertEqual(frameChange.frame, fillFrame)
+        XCTAssertEqual(remainingNode.frame, fillFrame)
+        XCTAssertEqual(frameChange.frame, remainingNode.renderedFrame)
+        XCTAssertEqual(frameChange.frame.width, fillFrame.width)
+        XCTAssertLessThan(frameChange.frame.minX, fillFrame.minX)
         XCTAssertTrue(remainingNode.hasMoveAnimationsRunning)
         XCTAssertLessThan(remainingNode.renderOffset(at: controller.animationClock.now()).x, 0)
         XCTAssertTrue(plan.animationDirectives.contains { directive in

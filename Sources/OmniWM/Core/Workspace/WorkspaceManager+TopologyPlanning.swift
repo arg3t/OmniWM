@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -21,6 +21,7 @@ extension WorkspaceManager {
             source: .workspaceManager
         )
 
+        let previousPlacements = scriptWorkspaceMoveObserver?.catalogPlacements(in: self)
         let txn = commitWorldEvent(
             event,
             monitors: normalizedMonitors,
@@ -43,7 +44,13 @@ extension WorkspaceManager {
             }
         )
         if txn.plan.mutatesRuntimeState || eventRequiresRuntimeInvalidation(event) {
-            noteInvalidation(for: event)
+            noteInvalidation(for: event, plan: txn.plan)
+        }
+        withCatalogObserver(.topology) {
+            $0.topologyCommitted(previous: topologyPlan.previousMonitors, current: topologyPlan.newMonitors, in: self)
+        }
+        if let previousPlacements {
+            withCatalogObserver(.move) { $0.catalogCommitted(previous: previousPlacements, in: self) }
         }
         return txn
     }

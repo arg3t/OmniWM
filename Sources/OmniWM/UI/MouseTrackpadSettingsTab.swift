@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -8,26 +8,48 @@ struct MouseTrackpadSettingsTab: View {
     @Bindable var settings: SettingsStore
     @Bindable var controller: WMController
     @State private var missionControlGestureProbe: MissionControlGestureProbe
+    @State private var gestureEditor: GestureAssignmentEditor
+    @Environment(SettingsNavigationModel.self) private var navigation
     @State private var connectedMonitors: [Monitor] = Monitor.current()
 
     init(
         settings: SettingsStore,
         controller: WMController,
-        missionControlGestureProbe: MissionControlGestureProbe = MissionControlGestureProbe()
+        missionControlGestureProbe: MissionControlGestureProbe = MissionControlGestureProbe(),
+        gestureEditor: GestureAssignmentEditor = GestureAssignmentEditor()
     ) {
         self.settings = settings
         self.controller = controller
         _missionControlGestureProbe = State(initialValue: missionControlGestureProbe)
+        _gestureEditor = State(initialValue: gestureEditor)
     }
 
     var body: some View {
-        Form {
-            TrackpadGesturesSettingsPanel(settings: settings, monitors: connectedMonitors)
-            macOSGestureSection
-            mouseMoveAndResizeSection
-            focusFollowsMouseSection
+        SettingsTabs(
+            selection: Binding(get: { navigation.route.tab ?? "trackpad" }, set: { navigation.selectTab($0) }),
+            tabs: [("Trackpad", "trackpad"), ("Mouse & Focus", "mouse")]
+        ) { tab in
+            if tab == "mouse" {
+                Form {
+                    mouseMoveAndResizeSection
+                    focusFollowsMouseSection
+                    niriEdgeNavigationSection
+                }
+                .formStyle(.grouped)
+            } else {
+                Form {
+                    TrackpadGesturesSettingsPanel(
+                        settings: settings,
+                        monitors: connectedMonitors,
+                        editor: gestureEditor
+                    )
+                    macOSGestureSection
+                }
+                .formStyle(.grouped)
+            }
         }
-        .formStyle(.grouped)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 16)
         .onAppear(perform: missionControlGestureProbe.refresh)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             missionControlGestureProbe.refresh()
@@ -53,51 +75,96 @@ struct MouseTrackpadSettingsTab: View {
                 .foregroundStyle(.secondary)
             }
             Button("Open Trackpad Settings", action: missionControlGestureProbe.openTrackpadSettings)
+                .id("Open Trackpad Settings")
                 .accessibilityHint("Opens macOS Trackpad settings. Select More Gestures to review system gestures.")
         }
+        .id("macOS Gestures")
     }
 
     private var mouseMoveAndResizeSection: some View {
         Section("Mouse Move & Resize") {
-            Picker("Left Mouse Move Modifier", selection: Bindable(settings.gestures).mouseMoveModifierKey) {
-                ForEach(MouseMoveModifierKey.allCases, id: \.self) { key in
-                    Text(key.localizedDisplayName).tag(key)
+            Picker(
+                "Dwindle Group Across Displays",
+                selection: Bindable(settings.gestures).dwindleGroupDragAcrossDisplays
+            ) {
+                ForEach(DwindleGroupDrag.allCases) { mode in
+                    Text(mode.localizedDisplayName).tag(mode)
                 }
             }
+            .id("Dwindle Group Across Displays")
+            .settingsField(.gesturesDwindleGroupDragAcrossDisplays)
 
             SettingsCaption(
-                localized: "Hold this modifier and left-drag to swap Niri tiled windows. Add Shift to insert instead; choose Off to leave modified drags to apps."
+                localized: "Choose what dragging a Dwindle group by its title bar moves onto another display. A whole group moved into Niri becomes one tabbed column. Dragging an individual group tab moves only that tab."
             )
-
-            Picker("Right Mouse Resize Modifier", selection: Bindable(settings.gestures).mouseResizeModifierKey) {
-                ForEach(MouseResizeModifierKey.allCases, id: \.self) { key in
-                    Text(key.localizedDisplayName).tag(key)
-                }
-            }
-
-            SettingsCaption(localized: "Hold this modifier combo + right mouse drag to resize tiled windows")
         }
+        .id("Mouse Move & Resize")
     }
 
     private var focusFollowsMouseSection: some View {
         Section("Focus Follows Mouse") {
             Toggle("Enable Focus Follows Mouse", isOn: Bindable(settings.focus).followsMouse)
+                .id("Enable Focus Follows Mouse")
+                .settingsField(.focusFollowsMouse)
                 .onChange(of: settings.focus.followsMouse) { _, newValue in
                     controller.setFocusFollowsMouse(newValue)
                 }
 
             Toggle("Raise Window When Focus Follows Mouse", isOn: Bindable(settings.focus).raiseOnMouseFocus)
+                .id("Raise Window When Focus Follows Mouse")
+                .settingsField(.focusRaiseOnMouseFocus)
                 .disabled(!settings.focus.followsMouse)
+
+            Toggle("Only Focus Fully Visible Niri Windows", isOn: Bindable(settings.focus).followsMouseOnlyFullyVisible)
+                .id("Only Focus Fully Visible Niri Windows")
+                .settingsField(.focusFollowsMouseOnlyFullyVisible)
+                .disabled(!settings.focus.followsMouse)
+
+            SettingsCaption(
+                localized: "Ignore partially offscreen Niri windows and disable hover navigation at screen edges. Click or use the keyboard to reveal them."
+            )
 
             Picker("Focus Lock Modifier", selection: Bindable(settings.focus).lockModifier) {
                 ForEach(FocusLockModifier.allCases, id: \.self) { key in
                     Text(key.localizedDisplayName).tag(key)
                 }
             }
+            .id("Focus Lock Modifier")
+            .settingsField(.focusLockModifier)
             .disabled(!settings.focus.followsMouse)
 
             SettingsCaption(
                 localized: "Hold this modifier to move the cursor over other windows without changing focus."
+            )
+        }
+        .id("Focus Follows Mouse")
+    }
+
+    private var niriEdgeNavigationSection: some View {
+        let focus = settings.focus
+        return Section {
+            Toggle("Show Parking Edge Masks", isOn: Bindable(focus).parkingEdgeMasksEnabled)
+                .settingsField(.focusParkingEdgeMasksEnabled)
+
+            Toggle("Niri Edge Navigation", isOn: Bindable(focus).edgeNavigationEnabled)
+                .id("Niri Edge Navigation")
+                .settingsField(.focusEdgeNavigationEnabled)
+
+            SettingsSliderRow(
+                field: .init(.focusEdgeNavigationInterval),
+                label: String(localized: "Edge navigation interval"),
+                value: Bindable(settings.focus).edgeNavigationInterval,
+                range: FocusSettings.edgeNavigationIntervalRange,
+                step: FocusSettings.edgeNavigationIntervalStep,
+                valueText: String(
+                    localized: "\(settings.focus.edgeNavigationInterval.formatted(.number.precision(.fractionLength(0 ... 2))))s"
+                )
+            )
+            .id("Edge navigation interval")
+            .disabled(!focus.edgeNavigationEnabled || !focus.followsMouse || focus.followsMouseOnlyFullyVisible)
+
+            SettingsCaption(
+                localized: "Hover at a Niri screen edge to move one column after this interval, then repeat while the pointer stays on the edge or preview. Move away to stop."
             )
         }
     }

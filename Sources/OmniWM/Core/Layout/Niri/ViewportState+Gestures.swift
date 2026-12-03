@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -91,15 +91,25 @@ extension ViewportState {
         }
 
         let snapTargetOffset = result.viewPos - Double(newContainerPosition)
-        let correctedTargetOffset = correctedGestureTargetOffset(
+        let correctedTargetOffset = result.isOverscrollBoundary ? snapTargetOffset : correctedGestureTargetOffset(
             result: result,
             columns: columns,
             geometry: geometry
         )
         let pixel = 1.0 / Double(max(geometry.areas.scale, 1.0))
-        let targetOffset = abs(correctedTargetOffset - snapTargetOffset) < pixel
+        let snappedOffset = abs(correctedTargetOffset - snapTargetOffset) < pixel
             ? snapTargetOffset
             : correctedTargetOffset
+        let restoresEdgePeeks = geometry.areas.edgePeeks != nil
+            && columns.indices.contains(result.columnIndex)
+            && columns[result.columnIndex].effectiveSizingMode == .normal
+        let targetOffset = !restoresEdgePeeks ? snappedOffset : Double(viewStartRestoringEdgePeeks(
+            newContainerPosition + CGFloat(snappedOffset),
+            columns: columns,
+            areas: geometry.areas,
+            gap: geometry.gap,
+            sizeKeyPath: geometry.sizeKeyPath
+        ) - newContainerPosition)
 
         guard motion.animationsEnabled else {
             jumpOffset(to: CGFloat(targetOffset))
@@ -108,7 +118,7 @@ extension ViewportState {
         }
 
         rebaseOffset(by: offsetDelta)
-        springOffset(to: CGFloat(targetOffset))
+        springOffset(to: CGFloat(targetOffset), config: motion.scaled(.niriHorizontalViewMovement))
 
         activatePrevColumnOnRemoval = nil
     }
@@ -128,10 +138,14 @@ extension ViewportState {
             let bounds = gestureSnapBounds(columns: columns, plan: &plan)
             plan.appendBoundedPoints(in: columns, bounds: bounds)
         }
+        if let bounds = plan.geometry.viewport.overscrollBounds(columns: columns) {
+            plan.appendPoint(Double(bounds.lowerBound), columnIndex: 0, isOverscrollBoundary: true)
+            plan.appendPoint(Double(bounds.upperBound), columnIndex: columns.count - 1, isOverscrollBoundary: true)
+        }
         guard let closest = plan.closestPoint(to: projectedViewPos) else {
             return NiriGestureSnapPlan.Point(viewPos: 0, columnIndex: 0)
         }
-        guard !plan.geometry.isCentering else { return closest }
+        guard !plan.geometry.isCentering, !closest.isOverscrollBoundary else { return closest }
         let columnIndex = if projectedOffset >= currentOffset {
             forwardGestureSnapColumn(closest: closest, columns: columns, geometry: plan.geometry)
         } else {
@@ -292,6 +306,7 @@ extension ViewportState {
         totalContentSpan: Double,
         motion: MotionSnapshot
     ) {
+        let padding = Double(geometry.gap)
         let sizeKeyPath = geometry.orientation.renderedSpanKeyPath
         let oldActivePosition = containerPosition(
             at: activeColumnIndex,
@@ -300,12 +315,17 @@ extension ViewportState {
             sizeKeyPath: sizeKeyPath
         )
 
-        guard let preserved = NiriGestureMomentumPlan(
+        let viewStartBounds = geometry.overscrollBounds(columns: columns).map {
+            Double($0.lowerBound) ... Double($0.upperBound)
+        } ?? (-padding ... max(-padding, totalContentSpan - Double(geometry.viewportSpan) + padding))
+
+        guard let landing = NiriGestureMomentumPlan(
             columns: columns,
             gap: geometry.gap,
             viewportSpan: Double(geometry.viewportSpan),
             totalContentSpan: totalContentSpan,
-            sizeKeyPath: sizeKeyPath
+            sizeKeyPath: sizeKeyPath,
+            viewStartBounds: viewStartBounds
         )?.landing(
             columns: columns,
             activeIndex: activeColumnIndex,
@@ -315,6 +335,9 @@ extension ViewportState {
             activatePrevColumnOnRemoval = nil
             return
         }
+        let preserved = geometry.edgePeeks == nil
+            ? landing
+            : edgePeekLanding(landing, columns, geometry: geometry)
 
         let newActivePosition = containerPosition(
             at: preserved.normalizedActiveColumn,
@@ -329,21 +352,30 @@ extension ViewportState {
         }
         activeColumnIndex = preserved.normalizedActiveColumn
 
-        let maxViewStart = max(0, totalContentSpan - Double(geometry.viewportSpan))
-        let overscrolled = Double(oldActivePosition) + projectedOffset < 0
-            || Double(oldActivePosition) + projectedOffset > maxViewStart
+        let overscrolled = !viewStartBounds.contains(Double(oldActivePosition) + projectedOffset)
 
+        applyMomentumLanding(
+            finalOffset: preserved.finalOffset, offsetDelta: offsetDelta, overscrolled: overscrolled, motion: motion
+        )
+    }
+
+    private mutating func applyMomentumLanding(
+        finalOffset: Double,
+        offsetDelta: CGFloat,
+        overscrolled: Bool,
+        motion: MotionSnapshot
+    ) {
         guard motion.animationsEnabled else {
-            jumpOffset(to: CGFloat(preserved.finalOffset))
+            jumpOffset(to: CGFloat(finalOffset))
             activatePrevColumnOnRemoval = nil
             return
         }
 
         rebaseOffset(by: offsetDelta)
         if overscrolled {
-            springOffset(to: CGFloat(preserved.finalOffset))
+            springOffset(to: CGFloat(finalOffset), config: motion.scaled(.niriHorizontalViewMovement))
         } else {
-            decelerateOffset(to: CGFloat(preserved.finalOffset))
+            decelerateOffset(to: CGFloat(finalOffset))
         }
         activatePrevColumnOnRemoval = nil
     }

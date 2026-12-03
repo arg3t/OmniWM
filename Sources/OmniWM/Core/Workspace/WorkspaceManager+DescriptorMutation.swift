@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 import QuartzCore
 
@@ -27,6 +28,8 @@ extension WorkspaceManager {
         workspaceCatalog.insertWorkspace(workspace)
         invalidateWorkspaceProjectionCaches()
         noteInvalidation(workspaceId: workspace.id, domains: [.workspace, .layout, .focus])
+        settings.reconcileDynamicHotkeys()
+        withCatalogObserver(.creation) { $0.workspaceCreated(workspace, in: self) }
         return workspace.id
     }
 }

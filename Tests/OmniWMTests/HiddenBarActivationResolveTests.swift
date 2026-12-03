@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import AppKit
 import CoreGraphics
 import Foundation
 @testable import OmniWM
@@ -83,59 +84,45 @@ final class HiddenBarActivationResolveTests: XCTestCase {
         ))
     }
 
-    func testSemanticIdentitySurvivesInsertionBeforeItem() {
+    func testSemanticIdentitySurvivesInsertionDeletionAndReorder() {
         let a = identity("a")
-        let cached = [item(ordinal: 0, identity: a), item(ordinal: 1, identity: identity("b"))]
-        let fresh = [
-            item(ordinal: 0, identity: identity("inserted")),
-            item(ordinal: 1, identity: a),
-            item(ordinal: 2, identity: identity("b"))
-        ]
-
-        XCTAssertEqual(
-            HiddenBarActivationPolicy.activationTarget(
-                for: key(0),
-                cachedItems: cached,
-                cachedIcons: [:],
-                freshItems: fresh,
-                freshIcons: [:]
-            )?.key,
-            key(1)
-        )
-    }
-
-    func testSemanticIdentitySurvivesDeletionBeforeItem() {
         let b = identity("b")
-        let cached = [item(ordinal: 0, identity: identity("a")), item(ordinal: 1, identity: b)]
-        let fresh = [item(ordinal: 0, identity: b)]
-
-        XCTAssertEqual(
-            HiddenBarActivationPolicy.activationTarget(
-                for: key(1),
+        let cases: [(String, [ResolvedMenuBarItem], MenuBarItemKey, [ResolvedMenuBarItem], MenuBarItemKey)] = [
+            (
+                "reorder",
+                [item(ordinal: 0, identity: a), item(ordinal: 1, identity: b)],
+                key(0),
+                [item(ordinal: 0, identity: b), item(ordinal: 1, identity: a)],
+                key(1)
+            ),
+            (
+                "insertion",
+                [item(ordinal: 0, identity: a), item(ordinal: 1, identity: b)],
+                key(0),
+                [
+                    item(ordinal: 0, identity: identity("inserted")),
+                    item(ordinal: 1, identity: a),
+                    item(ordinal: 2, identity: b)
+                ],
+                key(1)
+            ),
+            (
+                "deletion",
+                [item(ordinal: 0, identity: a), item(ordinal: 1, identity: b)],
+                key(1),
+                [item(ordinal: 0, identity: b)],
+                key(0)
+            )
+        ]
+        for (label, cached, selected, fresh, expected) in cases {
+            XCTAssertEqual(HiddenBarActivationPolicy.activationTarget(
+                for: selected,
                 cachedItems: cached,
                 cachedIcons: [:],
                 freshItems: fresh,
                 freshIcons: [:]
-            )?.key,
-            key(0)
-        )
-    }
-
-    func testSemanticIdentitySurvivesReorder() {
-        let a = identity("a")
-        let cached = [item(ordinal: 0, identity: a), item(ordinal: 1, identity: identity("b"))]
-        let fresh = [item(ordinal: 0, identity: identity("b")), item(ordinal: 1, identity: a)]
-
-        XCTAssertEqual(
-            HiddenBarActivationPolicy.activationTarget(
-                for: key(0),
-                cachedItems: cached,
-                cachedIcons: [:],
-                freshItems: fresh,
-                freshIcons: [:]
-            )?.key,
-            key(1)
-        )
+            )?.key, expected, label)
+        }
     }
 
     func testDuplicateSemanticIdentityRejectsAmbiguousActivation() {
@@ -195,6 +182,66 @@ final class HiddenBarActivationResolveTests: XCTestCase {
         )
     }
 
+    func testSoleUnnamedItemUsesFreshBoundsAcrossChangedOrMissingPixels() {
+        let captured = [key(0): icon(red: 1)]
+        let changed = [key(0): icon(red: 0, green: 1)]
+        let fresh = ResolvedMenuBarItem(
+            key: key(0),
+            pid: 1234,
+            bounds: CGRect(x: 500, y: 3, width: 36, height: 24)
+        )
+        let cases: [([MenuBarItemKey: CapturedIcon], [MenuBarItemKey: CapturedIcon], ResolvedMenuBarItem)] = [
+            (captured, changed, fresh), (captured, [:], item(ordinal: 0)),
+            ([:], captured, item(ordinal: 0)), ([:], [:], item(ordinal: 0))
+        ]
+        for (cachedIcons, freshIcons, freshItem) in cases {
+            let target = HiddenBarActivationPolicy.activationTarget(
+                for: key(0),
+                cachedItems: [item(ordinal: 0)],
+                cachedIcons: cachedIcons,
+                freshItems: [freshItem],
+                freshIcons: freshIcons
+            )
+            XCTAssertEqual(target?.key, key(0))
+            XCTAssertEqual(target?.bounds, freshItem.bounds)
+            XCTAssertEqual(target?.pid, freshItem.pid)
+        }
+    }
+
+    func testSoleUnnamedItemRejectsChangedProcess() {
+        XCTAssertNil(HiddenBarActivationPolicy.activationTarget(
+            for: key(0),
+            cachedItems: [item(ordinal: 0)],
+            cachedIcons: [:],
+            freshItems: [item(ordinal: 0, pid: 5678)],
+            freshIcons: [:]
+        ))
+    }
+
+    func testSoleUnnamedItemDoesNotIgnoreNewSemanticIdentity() {
+        XCTAssertNil(HiddenBarActivationPolicy.activationTarget(
+            for: key(0),
+            cachedItems: [item(ordinal: 0)],
+            cachedIcons: [:],
+            freshItems: [item(ordinal: 0, identity: identity("new"))],
+            freshIcons: [:]
+        ))
+    }
+
+    func testMultipleUnnamedItemsStillRequirePixelIdentity() {
+        let one = [item(ordinal: 0)]
+        let two = [item(ordinal: 0), item(ordinal: 1)]
+        for (cached, fresh) in [(one, two), (two, one), (two, two)] {
+            XCTAssertNil(HiddenBarActivationPolicy.activationTarget(
+                for: key(0),
+                cachedItems: cached,
+                cachedIcons: [:],
+                freshItems: fresh,
+                freshIcons: [:]
+            ))
+        }
+    }
+
     func testDuplicatePixelIdentityRejectsAmbiguousActivation() {
         let red = icon(red: 1)
         XCTAssertNil(HiddenBarActivationPolicy.activationTarget(
@@ -247,8 +294,8 @@ final class HiddenBarActivationResolveTests: XCTestCase {
                 selectedItem: selected,
                 cachedItems: [selected],
                 runningCandidates: [
-                    MenuBarAppCandidate(bundleID: bundleID, pid: 41, name: "Helper"),
-                    MenuBarAppCandidate(bundleID: bundleID, pid: 42, name: "Owner")
+                    MenuBarAppCandidate(bundleID: bundleID, pid: 41),
+                    MenuBarAppCandidate(bundleID: bundleID, pid: 42)
                 ]
             ),
             HiddenBarActivationOwner(pid: 42, allowsAuthoritativeEmpty: true)
@@ -261,8 +308,8 @@ final class HiddenBarActivationResolveTests: XCTestCase {
             selectedItem: nil,
             cachedItems: nil,
             runningCandidates: [
-                MenuBarAppCandidate(bundleID: bundleID, pid: 41, name: "Helper"),
-                MenuBarAppCandidate(bundleID: bundleID, pid: 42, name: "Owner")
+                MenuBarAppCandidate(bundleID: bundleID, pid: 41),
+                MenuBarAppCandidate(bundleID: bundleID, pid: 42)
             ]
         ))
     }
@@ -274,8 +321,8 @@ final class HiddenBarActivationResolveTests: XCTestCase {
                 selectedItem: nil,
                 cachedItems: [item(ordinal: 1, pid: 42)],
                 runningCandidates: [
-                    MenuBarAppCandidate(bundleID: bundleID, pid: 41, name: "Helper"),
-                    MenuBarAppCandidate(bundleID: bundleID, pid: 42, name: "Owner")
+                    MenuBarAppCandidate(bundleID: bundleID, pid: 41),
+                    MenuBarAppCandidate(bundleID: bundleID, pid: 42)
                 ]
             ),
             HiddenBarActivationOwner(pid: 42, allowsAuthoritativeEmpty: true)
@@ -289,7 +336,7 @@ final class HiddenBarActivationResolveTests: XCTestCase {
                 selectedItem: nil,
                 cachedItems: nil,
                 runningCandidates: [
-                    MenuBarAppCandidate(bundleID: bundleID, pid: 41, name: "Possible Helper")
+                    MenuBarAppCandidate(bundleID: bundleID, pid: 41)
                 ]
             ),
             HiddenBarActivationOwner(pid: 41, allowsAuthoritativeEmpty: false)
@@ -302,19 +349,23 @@ final class HiddenBarActivationResolveTests: XCTestCase {
             selectedItem: nil,
             cachedItems: [item(ordinal: 0, pid: 42)],
             runningCandidates: [
-                MenuBarAppCandidate(bundleID: bundleID, pid: 41, name: "Helper")
+                MenuBarAppCandidate(bundleID: bundleID, pid: 41)
             ]
         ))
     }
 
-    func testActivationResolveHealsCachedOrdinals() {
-        let cache = HiddenBarIconCache()
-        cache.replaceResolvedItems([bundleID: [item(ordinal: 0), item(ordinal: 1), item(ordinal: 2)]])
-        XCTAssertEqual(cache.resolvedItems(for: bundleID)?.count, 3)
+    func testAnItemUnderOneOfOurWindowsIsPressedInsteadOfClicked() {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let bounds = CGRect(x: 200, y: 200, width: 120, height: 40)
+        let inside = CGPoint(x: bounds.midX, y: bounds.midY)
+        let outside = CGPoint(x: bounds.maxX + bounds.width, y: bounds.midY)
+        func window(ownedBy pid: pid_t) -> [String: Any] {
+            [kCGWindowOwnerPID as String: pid, kCGWindowBounds as String: bounds.dictionaryRepresentation]
+        }
 
-        cache.replaceResolvedItems([bundleID: [item(ordinal: 0), item(ordinal: 1)]])
-
-        let healed = cache.resolvedItems(for: bundleID)
-        XCTAssertEqual(healed?.map(\.key.ordinal), [0, 1])
+        XCTAssertTrue(HiddenBarClickForwarder.isCoveredByOwnWindow(inside, windows: [window(ownedBy: own)]))
+        XCTAssertFalse(HiddenBarClickForwarder.isCoveredByOwnWindow(outside, windows: [window(ownedBy: own)]))
+        XCTAssertFalse(HiddenBarClickForwarder.isCoveredByOwnWindow(inside, windows: [window(ownedBy: own + 1)]))
+        XCTAssertFalse(HiddenBarClickForwarder.isCoveredByOwnWindow(inside, windows: []))
     }
 }

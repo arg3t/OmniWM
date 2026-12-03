@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ImageIO
@@ -15,6 +15,50 @@ final class OverviewWallpaperCacheTests: XCTestCase {
         XCTAssertEqual(OverviewWallpaperCache.bucketedPixelSize(65), 512)
         XCTAssertEqual(OverviewWallpaperCache.bucketedPixelSize(900), 1024)
         XCTAssertEqual(OverviewWallpaperCache.bucketedPixelSize(9000), 4096)
+    }
+
+    func testSmallerVariantIsDerivedFromLargerCaptureWithoutRecapturing() throws {
+        let image = try makeSolidImage(gray: 1)
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+        var captures = 0
+        let cache = OverviewWallpaperCache()
+        cache.desktopImageURL = { _ in nil }
+        cache.captureWallpaper = { _ in
+            captures += 1
+            return image
+        }
+
+        let large = try XCTUnwrap(cache.image(for: 999, maxPixelSize: 512, frame: frame))
+        XCTAssertEqual(large.width, 400)
+        XCTAssertTrue(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame))
+        let small = try XCTUnwrap(cache.image(for: 999, maxPixelSize: 64, frame: frame))
+
+        XCTAssertEqual(small.width, 64)
+        XCTAssertEqual(small.height, 32)
+        try assertGray(small, equals: 1)
+        XCTAssertEqual(captures, 1)
+    }
+
+    func testCapturedImageStateTracksCaptureFrameClearAndUnavailability() throws {
+        let image = try makeSolidImage(gray: 0.5)
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 200)
+        var wallpaper: CGImage? = image
+        let cache = OverviewWallpaperCache()
+        cache.desktopImageURL = { _ in nil }
+        cache.captureWallpaper = { _ in wallpaper }
+
+        XCTAssertFalse(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame))
+        XCTAssertNotNil(cache.image(for: 999, maxPixelSize: 64, frame: frame))
+        XCTAssertTrue(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame))
+        XCTAssertFalse(cache.hasCapturedImage(for: 999, maxPixelSize: 512, frame: frame))
+        XCTAssertFalse(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame.offsetBy(dx: 400, dy: 0)))
+
+        cache.clear()
+        XCTAssertFalse(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame))
+
+        wallpaper = nil
+        XCTAssertNil(cache.image(for: 999, maxPixelSize: 64, frame: frame))
+        XCTAssertFalse(cache.hasCapturedImage(for: 999, maxPixelSize: 64, frame: frame))
     }
 
     func testRenderedColoursStayDisplaySpecificWithSharedFallbackURL() throws {
@@ -169,9 +213,10 @@ final class OverviewWallpaperCacheTests: XCTestCase {
     ) throws {
         let bitmap = try NSBitmapImageRep(cgImage: XCTUnwrap(image, file: file, line: line))
         let color = try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB), file: file, line: line)
-        XCTAssertEqual(color.redComponent, gray, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(color.greenComponent, gray, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(color.blueComponent, gray, accuracy: 0.001, file: file, line: line)
+        let channelMax = CGFloat(UInt8.max)
+        XCTAssertEqual((color.redComponent * channelMax).rounded(), gray * channelMax, file: file, line: line)
+        XCTAssertEqual((color.greenComponent * channelMax).rounded(), gray * channelMax, file: file, line: line)
+        XCTAssertEqual((color.blueComponent * channelMax).rounded(), gray * channelMax, file: file, line: line)
         XCTAssertEqual(color.alphaComponent, 1, file: file, line: line)
     }
 

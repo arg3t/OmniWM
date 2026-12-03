@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -11,6 +11,11 @@ final class MonitorRoutingWorkspaceTests: XCTestCase {
     private func makeSettings() -> SettingsStore {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OmniWMRoutingTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: root.path) {
+                try FileManager.default.removeItem(at: root)
+            }
+        }
         return SettingsStore(
             persistence: SettingsFilePersistence(
                 directory: root.appendingPathComponent("config", isDirectory: true),
@@ -171,7 +176,7 @@ final class MonitorRoutingWorkspaceTests: XCTestCase {
         XCTAssertNil(manager.adjacentMonitor(from: laptop.id, direction: .right))
 
         let reloaded = makeSettings()
-        reloaded.applyExport(try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(settings.toExport())))
+        reloaded.applyExport(try SettingsLuauFixture.decode(SettingsLuauDocument.initialSource(settings.toExport())))
         let restarted = WorkspaceManager(settings: reloaded)
         restarted.applyMonitorConfigurationChange([home, laptop])
         XCTAssertEqual(reloaded.monitors.arrangements, settings.monitors.arrangements)

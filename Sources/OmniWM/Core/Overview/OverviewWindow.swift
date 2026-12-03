@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -73,6 +73,7 @@ final class OverviewWindow: NSPanel {
         titlebarAppearsTransparent = true
         isMovableByWindowBackground = false
         isReleasedWhenClosed = false
+        animationBehavior = .none
         acceptsMouseMovedEvents = true
 
         let bounds = CGRect(origin: .zero, size: monitor.frame.size)
@@ -175,9 +176,13 @@ final class OverviewWindow: NSPanel {
 
     func hide() {
         overlayView.closeTabPicker()
+        orderOut(nil)
         overlayView.cancelAnimation()
         overlayView.clearPreviews()
-        orderOut(nil)
+    }
+
+    func magnify(_ pinch: OverviewPinch) {
+        overlayView.magnify(pinch.mapPoint { overlayView.convert(convertPoint(fromScreen: $0), from: nil) })
     }
 
     func updateLayout(

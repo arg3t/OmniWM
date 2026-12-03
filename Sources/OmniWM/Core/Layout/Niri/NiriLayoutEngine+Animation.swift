@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -96,7 +96,7 @@ extension NiriLayoutEngine {
             col.animateMoveFrom(
                 displacement: movement,
                 clock: animationClock,
-                config: windowMovementAnimationConfig,
+                config: context.motion.scaled(windowMovementAnimationConfig),
                 displayRefreshRate: displayRefreshRate(in: context.workspaceId),
                 animated: context.motion.animationsEnabled
             )
@@ -143,7 +143,7 @@ extension NiriLayoutEngine {
             col.animateMoveFrom(
                 displacement: movement,
                 clock: animationClock,
-                config: windowMovementAnimationConfig,
+                config: context.motion.scaled(windowMovementAnimationConfig),
                 displayRefreshRate: displayRefreshRate(in: context.workspaceId),
                 animated: context.motion.animationsEnabled
             )
@@ -183,17 +183,25 @@ extension NiriLayoutEngine {
 
     func tickAllColumnAnimations(in workspaceId: WorkspaceDescriptor.ID, at time: TimeInterval) -> Bool {
         guard let root = root(for: workspaceId) else { return false }
+        return Self.tickColumnAnimations(ContiguousArray(root.columns), at: time)
+    }
+
+    private static func tickColumnAnimations(_ columns: ContiguousArray<NiriContainer>, at time: TimeInterval) -> Bool {
         var anyRunning = false
-        for column in root.columns {
+        for column in columns {
             if column.tickMoveAnimation(at: time) { anyRunning = true }
+            if column.isParked { column.finishWidthAnimation() }
             if column.tickWidthAnimation(at: time) { anyRunning = true }
+            if column.tickHeightAnimation(at: time) { anyRunning = true }
         }
         return anyRunning
     }
 
     func hasAnyColumnAnimationsRunning(in workspaceId: WorkspaceDescriptor.ID) -> Bool {
         guard let root = root(for: workspaceId) else { return false }
-        return root.columns.contains { $0.hasMoveAnimationRunning || $0.hasWidthAnimationRunning }
+        return root.columns.contains {
+            $0.hasMoveAnimationRunning || $0.hasWidthAnimationRunning || $0.hasHeightAnimationRunning
+        }
     }
 
     @discardableResult
@@ -202,6 +210,7 @@ extension NiriLayoutEngine {
         var hadAnimations = false
         for column in root.columns {
             hadAnimations = hadAnimations || column.hasMoveAnimationRunning || column.hasWidthAnimationRunning
+                || column.hasHeightAnimationRunning
             column.stopAnimations()
         }
         for window in root.allWindows {
@@ -263,7 +272,11 @@ extension NiriLayoutEngine {
         viewOffsetOverride: CGFloat? = nil,
         settledVisibilityOffset: CGFloat? = nil,
         isSettled: Bool = false,
-        excludedTokens: Set<WindowToken>? = nil
+        edgeTuck: NiriEdgeTuck = .settledOnly,
+        excludedTokens: Set<WindowToken>? = nil,
+        edgePictures: NiriEdgePictureState = .none,
+        recordsPresentationGeometry: Bool = false,
+        projection: consuming [NiriProjectedColumn]? = nil
     ) -> (frames: [WindowToken: CGRect], hiddenHandles: [WindowToken: HideSide]) {
         layoutPool.frames.removeAll(keepingCapacity: true)
         layoutPool.hiddenHandles.removeAll(keepingCapacity: true)
@@ -289,8 +302,10 @@ extension NiriLayoutEngine {
             hiddenPlacementMonitors: hiddenPlacementMonitors,
             viewOffsetOverride: viewOffsetOverride,
             settledVisibilityOffset: settledVisibilityOffset,
-            isSettled: isSettled,
-            excludedTokens: excludedTokens
+            isSettled: isSettled, tucksStationaryEdges: edgeTuck.permitsTuck(orientation: orientation),
+            excludedTokens: excludedTokens, edgePictures: edgePictures,
+            recordsPresentationGeometry: recordsPresentationGeometry,
+            projection: consume projection
         )
 
         return (layoutPool.frames, layoutPool.hiddenHandles)
@@ -336,7 +351,7 @@ extension NiriLayoutEngine {
                     displacement: CGPoint(x: dx, y: dy),
                     yContainmentFrame: yContainmentFrame,
                     clock: animationClock,
-                    config: windowMovementAnimationConfig,
+                    config: motion.scaled(windowMovementAnimationConfig),
                     displayRefreshRate: displayRefreshRate(in: workspaceId),
                     animated: motion.animationsEnabled
                 )
@@ -347,18 +362,99 @@ extension NiriLayoutEngine {
         return anyAnimationStarted
     }
 
+    @discardableResult
+    func animateFilledSizeChanges(
+        in workspaceId: WorkspaceDescriptor.ID,
+        oldFrames: [WindowToken: CGRect],
+        newFrames: [WindowToken: CGRect],
+        motion: MotionSnapshot,
+        orientation: Monitor.Orientation,
+        threshold: CGFloat = 1.0
+    ) -> Bool {
+        guard let root = root(for: workspaceId) else { return false }
+        var anyAnimationStarted = false
+        for window in root.allWindows {
+            guard let oldFrame = oldFrames[window.token], let newFrame = newFrames[window.token] else { continue }
+            if oldFrame.height > 0, abs(oldFrame.height - newFrame.height) > threshold {
+                window.animateHeightFrom(
+                    delta: oldFrame.height - newFrame.height,
+                    clock: animationClock,
+                    config: motion.scaled(windowMovementAnimationConfig),
+                    displayRefreshRate: displayRefreshRate(in: workspaceId),
+                    animated: motion.animationsEnabled
+                )
+                anyAnimationStarted = true
+            }
+            if orientation == .vertical, oldFrame.width > 0, abs(oldFrame.width - newFrame.width) > threshold {
+                window.animateWidthFrom(
+                    delta: oldFrame.width - newFrame.width,
+                    clock: animationClock,
+                    config: motion.scaled(windowMovementAnimationConfig),
+                    displayRefreshRate: displayRefreshRate(in: workspaceId),
+                    animated: motion.animationsEnabled
+                )
+                anyAnimationStarted = true
+            }
+        }
+        return anyAnimationStarted
+    }
+
+    func framesIncludingSizeAnimations(
+        _ frames: [WindowToken: CGRect],
+        in workspaceId: WorkspaceDescriptor.ID,
+        at time: TimeInterval
+    ) -> [WindowToken: CGRect] {
+        var drawn = frames
+        for (token, frame) in frames {
+            guard let window = findNode(for: token, in: workspaceId) else { continue }
+            if window.heightAnimation != nil {
+                drawn[token]?.size.height = max(1, frame.height + window.renderHeightOffset(at: time))
+            }
+            if window.widthAnimation != nil {
+                drawn[token]?.size.width = max(1, frame.width + window.renderWidthOffset(at: time))
+            }
+        }
+        return drawn
+    }
+
     func hasAnyWindowAnimationsRunning(in workspaceId: WorkspaceDescriptor.ID) -> Bool {
         guard let root = root(for: workspaceId) else { return false }
         return root.allWindows.contains { $0.hasMoveAnimationsRunning }
     }
 
-    func tickAllWindowAnimations(in workspaceId: WorkspaceDescriptor.ID, at time: TimeInterval) -> Bool {
-        guard let root = root(for: workspaceId) else { return false }
-        var anyRunning = false
-        for window in root.allWindows where window.tickMoveAnimations(at: time) {
-            anyRunning = true
+    func windowAnimationAxes(
+        in workspaceId: WorkspaceDescriptor.ID
+    ) -> NiriWindow.AnimationAxes {
+        guard let root = root(for: workspaceId) else { return [] }
+        let windows = root.allWindows
+        let span = windows.span
+        var axes: NiriWindow.AnimationAxes = []
+        for index in span.indices {
+            axes.formUnion(span[index].animationAxes)
+            if axes.contains([.horizontal, .vertical]) { break }
         }
-        return anyRunning
+        return axes
+    }
+
+    func tickAllWindowAnimations(in workspaceId: WorkspaceDescriptor.ID, at time: TimeInterval) -> Bool {
+        !advanceWindowAnimations(in: workspaceId, at: time).isEmpty
+    }
+
+    func advanceWindowAnimations(
+        in workspaceId: WorkspaceDescriptor.ID, at time: TimeInterval
+    ) -> NiriWindow.AnimationAxes {
+        guard let root = root(for: workspaceId) else { return [] }
+        return Self.advanceWindowAnimations(ContiguousArray(root.allWindows), at: time)
+    }
+
+    private static func advanceWindowAnimations(
+        _ windows: ContiguousArray<NiriWindow>, at time: TimeInterval
+    ) -> NiriWindow.AnimationAxes {
+        var axes: NiriWindow.AnimationAxes = []
+        for window in windows {
+            axes.formUnion(window.advanceMoveAnimations(at: time))
+        }
+        return axes
     }
 
     func animateProjectedColumns(
@@ -391,7 +487,7 @@ extension NiriLayoutEngine {
             column.animateMoveFrom(
                 displacement: displacement,
                 clock: animationClock,
-                config: windowMovementAnimationConfig,
+                config: motion.scaled(windowMovementAnimationConfig),
                 displayRefreshRate: displayRefreshRate(in: workspaceId),
                 animated: motion.animationsEnabled
             )

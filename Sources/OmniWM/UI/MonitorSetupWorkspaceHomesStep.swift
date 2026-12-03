@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -54,6 +54,7 @@ struct MonitorSetupWorkspaceHomesStep: View {
                                 draft.removeDraftCreatedWorkspace(configuration.id)
                             }
                         )
+                        .settingsField(.workspaces, row: configuration.id.uuidString, leaf: "monitorAssignment")
                     }
                 }
             }
@@ -80,6 +81,7 @@ struct MonitorSetupWorkspaceHomesStep: View {
                                 systemImage: "plus.circle"
                             )
                         }
+                        .settingsField(.workspaces, row: nil)
                     }
                 }
             }

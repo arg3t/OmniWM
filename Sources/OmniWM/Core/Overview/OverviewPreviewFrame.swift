@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import CoreVideo
@@ -29,5 +29,17 @@ final class OverviewPreviewFrame: @unchecked Sendable {
         }
         self.surface = surface
         self.pixelBuffer = pixelBuffer
+        self.surface.incrementUseCount()
+    }
+
+    deinit {
+        surface.decrementUseCount()
+    }
+}
+
+extension OverviewPreviewFrame {
+    func covers(_ request: OverviewPreviewRequest) -> Bool {
+        CGFloat(surface.width) * contentsRect.width + 1 >= CGFloat(request.pixelWidth)
+            && CGFloat(surface.height) * contentsRect.height + 1 >= CGFloat(request.pixelHeight)
     }
 }

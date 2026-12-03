@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -112,7 +112,7 @@ final class MainThreadAXSpanTraceTests: XCTestCase {
         let minimum = MainThreadAXSpanTrace.windowServerMinimumNanoseconds
         let operations: [MainThreadAXSpanTrace.Operation] = [
             .windowServerBounds, .windowServerQuery, .windowServerBatchQuery,
-            .windowServerVisibleQuery, .windowServerCommit
+            .windowServerVisibleQuery, .windowServerCommit, .borderLiveBounds
         ]
         for operation in operations {
             for (windowId, duration) in [(1, minimum - 1), (2, minimum)] {

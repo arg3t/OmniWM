@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -13,7 +13,7 @@ struct WorkspaceBarHoverTarget: Equatable {
 
     let key: WorkspaceBarHitTarget
     let windows: [Window]
-    let anchor: CGRect
+    let attachment: PopupAttachment
     let visibleFrame: CGRect
     let level: NSWindow.Level
 }
@@ -42,10 +42,11 @@ final class WorkspaceBarHoverPreviewController {
     private var suppressedKey: WorkspaceBarHitTarget?
     private var isPointerInPanel = false
     var onSelect: (WindowHandle) -> Void = { _ in }
+    var onVisibilityChanged: (() -> Void)?
 
     init(
         capture: OverviewThumbnailCapture,
-        hasCaptureAccess: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+        hasCaptureAccess: @escaping () -> Bool = { ScreenCapturePermissionMonitor.shared.isGranted },
         scheduleAfter: @escaping Scheduler = WorkspaceBarHoverPreviewController.scheduleWithTask,
         makePanel: @escaping () -> WorkspaceBarPreviewPanel? = { nil }
     ) {
@@ -125,7 +126,7 @@ final class WorkspaceBarHoverPreviewController {
 
     func shutdown() {
         dismiss()
-        capture.releaseCache()
+        capture.releaseCache(reason: .shutdown)
         panel?.close()
         panel = nil
     }
@@ -140,7 +141,7 @@ final class WorkspaceBarHoverPreviewController {
             }
             phase = .pending(current, cancel: cancel)
         case let .visible(target):
-            guard let current = resolve(target.key), current.anchor == target.anchor else {
+            guard let current = resolve(target.key), current.attachment == target.attachment else {
                 dismiss()
                 return
             }
@@ -196,12 +197,13 @@ final class WorkspaceBarHoverPreviewController {
             cachedPreview: { [capture] in capture.preview(for: $0) }
         )
         phase = .visible(target)
+        onVisibilityChanged?()
         guard showsThumbnails else {
             capture.clear()
             return
         }
         let tileSize = WorkspaceBarPreviewPanel.tileSize(forWindowCount: windows.count)
-        let scale = NSScreen.screen(containing: CGPoint(x: target.anchor.midX, y: target.anchor.midY))?
+        let scale = NSScreen.screen(containing: target.attachment.anchor)?
             .backingScaleFactor ?? 2
         capture.reconcile(
             represented: Set(windows.map(\.handle)),
@@ -211,15 +213,18 @@ final class WorkspaceBarHoverPreviewController {
                     pixelWidth: Int(tileSize.width * scale),
                     pixelHeight: Int(tileSize.height * scale)
                 )
-            }
+            },
+            retainingUnrepresentedPreviews: true
         )
     }
 
     private func hide() {
+        let wasVisible = visibleTarget != nil
         phase = .idle
         isPointerInPanel = false
         capture.clear()
         panel?.hide()
+        if wasVisible { onVisibilityChanged?() }
     }
 
     static func scheduleWithTask(_ delay: Duration, _ action: @escaping @MainActor () -> Void) -> () -> Void {

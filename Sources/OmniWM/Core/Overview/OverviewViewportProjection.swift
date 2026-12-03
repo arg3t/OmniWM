@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
 import Foundation
 import QuartzCore
-import ScreenCaptureKit
 
 @MainActor
 final class OverviewViewportProjection {
@@ -147,7 +146,8 @@ final class OverviewViewportProjection {
         let viewportFrame = OverviewLayoutCalculator.viewportFrame(for: monitor.frame)
         let layout = OverviewLayoutCalculator(
             screenFrame: viewportFrame,
-            scale: scale
+            scale: scale,
+            topSafeAreaInset: monitor.notchHeight
         ).calculateLayout(
             workspaces: workspaces,
             windows: localizedWindowData,

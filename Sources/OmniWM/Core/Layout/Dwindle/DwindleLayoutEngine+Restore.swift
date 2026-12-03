@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -71,6 +71,9 @@ extension DwindleLayoutEngine {
             interactiveMoveCancel()
         }
 
+        if let onFullscreenChange {
+            for token in fullscreenTokens(in: workspaceId) { onFullscreenChange(token, true) }
+        }
         let root = state.root
         for child in root.children {
             child.parent = nil
@@ -174,7 +177,7 @@ extension DwindleLayoutEngine {
         node.kind = .leaf(tile: tile)
     }
 
-    private func indexLeaves(from node: DwindleNode, into state: DwindleWorkspaceState) {
+    func indexLeaves(from node: DwindleNode, into state: DwindleWorkspaceState) {
         if let tile = node.tile {
             state.tileCount += 1
             for member in tile.members {

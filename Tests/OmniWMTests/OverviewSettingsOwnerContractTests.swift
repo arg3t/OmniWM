@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 import Observation
@@ -122,7 +122,7 @@ final class OverviewSettingsOwnerContractTests: XCTestCase {
     }
 
     private func saved(_ settings: SettingsStore) throws -> SettingsExport {
-        try SettingsTOMLCodec.decode(Data(contentsOf: settings.settingsFileURL))
+        try SettingsLuauDocument(Data(contentsOf: settings.settingsFileURL)).export
     }
 
     private func makeSettings(directory: URL) -> SettingsStore {

@@ -1,13 +1,114 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 import OmniWMIPC
 
 extension WMController {
+    @discardableResult
+    func toggleWorkspaceBarVisibility() -> Bool {
+        pruneHiddenWorkspaceBarMonitorIds()
+
+        guard let monitor = monitorForInteraction() else { return false }
+        let resolved = settings.workspaceBar.resolved(for: monitor)
+        guard resolved.enabled else { return false }
+
+        if hiddenWorkspaceBarMonitorIds.contains(monitor.id) {
+            hiddenWorkspaceBarMonitorIds.remove(monitor.id)
+        } else {
+            hiddenWorkspaceBarMonitorIds.insert(monitor.id)
+        }
+
+        cachedMonitorLayout = nil
+        workspaceManager.invalidateAllLayouts()
+        layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
+        surfaceReconciler.noteWorldChanged()
+        hiddenBarController.dismissPanel()
+        return true
+    }
+
+    @discardableResult
+    func synchronizeWorkspaceBarIconOverrides(
+        forceReload: Bool = false,
+        forceReloadBundleId: String? = nil
+    ) -> Bool {
+        guard workspaceBarIconResolver.synchronize(
+            overrides: settings.workspaceBar.iconOverrides,
+            forceReload: forceReload,
+            forceReloadBundleId: forceReloadBundleId
+        ) else {
+            return false
+        }
+        workspaceBarIconResolutionRevision += 1
+        workspaceBarManager.refreshShellIcons()
+        return true
+    }
+
+    func syncWorkspaceBarRevealMonitor() {
+        guard hasStartedServices,
+              settings.workspaceBar.resolvedRevealModifier != .off,
+              workspaceBarRefreshIsEnabled
+        else {
+            workspaceBarRevealMonitor.stop()
+            return
+        }
+
+        workspaceBarRevealMonitor.start(
+            modifier: settings.workspaceBar.resolvedRevealModifier,
+            holdMilliseconds: settings.workspaceBar.resolvedRevealHoldMilliseconds
+        )
+    }
+
+    func setWorkspaceBarRevealHeld(_ revealed: Bool) {
+        guard isWorkspaceBarRevealHeld != revealed else { return }
+        workspaceBarManager.refreshAutoHide()
+        isWorkspaceBarRevealHeld = revealed
+        surfaceReconciler.noteWorldChanged()
+    }
+
+    func resetWorkspaceBarReveal() {
+        workspaceBarRevealMonitor.resetReveal()
+    }
+
+    func pruneHiddenWorkspaceBarMonitorIds() {
+        cachedMonitorLayout = nil
+        hiddenWorkspaceBarMonitorIds = hiddenWorkspaceBarMonitorIds.filter { monitorId in
+            guard let monitor = workspaceManager.monitor(byId: monitorId) else { return false }
+            return settings.workspaceBar.resolved(for: monitor).enabled
+        }
+    }
+
+    func cleanupUIOnStop() {
+        niriEdgePictures.reset()
+        windowSwitcherControllerStorage?.dismiss()
+        workspaceBarRevealMonitor.stop()
+        workspaceBarManager.cleanup()
+    }
+
     var workspaceBarRefreshIsEnabled: Bool {
         settings.workspaceBar.enabled
+    }
+
+    var statusBarRefreshIsEnabled: Bool {
+        statusBarController != nil && settings.statusBar.enabled
+            && (settings.statusBar.showWorkspaceName || settings.statusBar.showLayout)
+    }
+
+    var hasWindowOrLayoutEventSubscribers: Bool {
+        ipcApplicationBridge?.hasSubscribers(for: .windowsChanged) == true
+            || ipcApplicationBridge?.hasSubscribers(for: .layoutChanged) == true
+    }
+
+    var hasNiriColumnSummaryConsumers: Bool {
+        hasWindowOrLayoutEventSubscribers || scriptLayoutObserver != nil
+    }
+
+    var hasWorkspaceBarDataConsumers: Bool {
+        workspaceBarRefreshIsEnabled
+            || statusBarRefreshIsEnabled
+            || ipcApplicationBridge?.hasSubscribers(for: .workspaceBar) == true
+            || hasWindowOrLayoutEventSubscribers
     }
 
     func setWorkspaceBarEnabled(_ enabled: Bool) {
@@ -17,17 +118,22 @@ extension WMController {
         pruneHiddenWorkspaceBarMonitorIds()
         workspaceBarManager.setup(controller: self, settings: settings)
         if !enabled {
-            workspaceBarManager.cleanup()
+            workspaceBarManager.cleanup(keepingShell: settings.island.enabled)
         }
         workspaceManager.invalidateAllLayouts()
         layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
         surfaceReconciler.noteWorldChanged()
         syncWorkspaceBarRevealMonitor()
         hiddenBarController.dismissPanel()
+        updateHiddenBarSettings()
     }
 
     func requestWorkspaceBarRefresh() {
         surfaceReconciler.noteWorldChanged()
+    }
+
+    func updateWorkspaceBarNotificationBadgeSettings() {
+        workspaceBarManager.syncNotificationBadges()
     }
 
     func refreshStatusBar() {
@@ -42,10 +148,9 @@ extension WMController {
         }
 
         let focusedAppName: String? = if let focusedToken = workspaceManager.selectedManagedToken,
-                                         let entry = workspaceManager.entry(for: focusedToken),
-                                         entry.workspaceId == workspace.id
+                                         workspaceManager.workspace(for: focusedToken) == workspace.id
         {
-            resolvedAppInfo(for: entry.pid)?.name
+            resolvedAppInfo(for: focusedToken.pid)?.name
         } else {
             nil
         }
@@ -54,19 +159,23 @@ extension WMController {
             monitorId: monitor.id,
             workspaceLabel: settings.workspaces.displayName(for: workspace.name),
             workspaceRawName: workspace.name,
-            focusedAppName: focusedAppName
+            focusedAppName: focusedAppName,
+            layout: workspaceManager.activeLayoutKind(for: workspace.id)
         )
     }
 
     func updateWorkspaceBarSettings(forceIconReload: Bool = false) {
+        updateWorkspaceBarNotificationBadgeSettings()
         workspaceBarManager.syncHoverPreview(controller: self, settings: settings)
         synchronizeWorkspaceBarIconOverrides(
             forceReload: forceIconReload
         )
         pruneHiddenWorkspaceBarMonitorIds()
+        workspaceManager.invalidateNiriCachedPrimarySpans()
         workspaceManager.invalidateAllLayouts()
         layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
         surfaceReconciler.noteWorldChanged()
+        windowActionHandlerStorage?.refreshOverviewProjection(affectedWorkspaceIds: [])
         syncWorkspaceBarRevealMonitor()
         hiddenBarController.dismissPanel()
     }
@@ -150,30 +259,82 @@ extension WMController {
         return toggleScratchpad(index, on: monitorId, focusOrigin: .pointerSelection)
     }
 
-    func publishWorkspaceDataChanged() {
-        if statusBarRefreshIsEnabled {
+    func publishWorkspaceDataChanges(from previous: DesiredSurfaceScene, to desired: DesiredSurfaceScene) {
+        let channels = Self.workspaceDataChannels(from: previous, to: desired)
+        if channels.contains(.workspaceBar), statusBarRefreshIsEnabled {
             refreshStatusBar()
         }
-        if let ipcApplicationBridge {
-            Task {
-                await ipcApplicationBridge.publishEvent(.workspaceBar)
-                await ipcApplicationBridge.publishEvent(.windowsChanged)
-                await ipcApplicationBridge.publishEvent(.layoutChanged)
+        guard !channels.isEmpty, let ipcApplicationBridge else { return }
+        Task {
+            for channel in channels {
+                await ipcApplicationBridge.publishEvent(channel)
             }
         }
+    }
+
+    static func workspaceDataChannels(
+        from previous: DesiredSurfaceScene,
+        to desired: DesiredSurfaceScene
+    ) -> [IPCSubscriptionChannel] {
+        if desired.bars != previous.bars {
+            return [.workspaceBar, .windowsChanged, .layoutChanged]
+        }
+        let hasPreviousColumns = !previous.niriColumnsAreFlexOnly && !previous.niriColumns.isEmpty
+        let hasDesiredColumns = !desired.niriColumnsAreFlexOnly && !desired.niriColumns.isEmpty
+        guard hasPreviousColumns || hasDesiredColumns else { return [] }
+        if previous.niriColumnsAreFlexOnly {
+            return niriColumnDataChannels(from: [:], to: desired.niriColumns)
+        }
+        if desired.niriColumnsAreFlexOnly {
+            return niriColumnDataChannels(from: previous.niriColumns, to: [:])
+        }
+        return niriColumnDataChannels(from: previous.niriColumns, to: desired.niriColumns)
+    }
+
+    private static func niriColumnDataChannels(
+        from previousColumns: borrowing [WorkspaceDescriptor.ID: NiriColumnSummary],
+        to desiredColumns: borrowing [WorkspaceDescriptor.ID: NiriColumnSummary]
+    ) -> [IPCSubscriptionChannel] {
+        guard desiredColumns != previousColumns else { return [] }
+        var channels: [IPCSubscriptionChannel] = []
+        if desiredColumns.mapValues(\.columnIndexByToken) != previousColumns.mapValues(\.columnIndexByToken) {
+            channels.append(.windowsChanged)
+        }
+        if desiredColumns.mapValues(\.viewport) != previousColumns.mapValues(\.viewport)
+            || desiredColumns.mapValues(\.displayModes) != previousColumns.mapValues(\.displayModes)
+        {
+            channels.append(.layoutChanged)
+        }
+        return channels
+    }
+
+    func isWorkspaceBarEnabled(on monitor: Monitor, resolved: ResolvedBarSettings) -> Bool {
+        resolved.enabled && !hiddenWorkspaceBarMonitorIds.contains(monitor.id)
+    }
+
+    func isWorkspaceBarConfiguredVisible(on monitor: Monitor, resolved: ResolvedBarSettings) -> Bool {
+        guard isWorkspaceBarEnabled(on: monitor, resolved: resolved) else { return false }
+        return !resolved.autoHide || isWorkspaceBarRevealHeld
+            || resolved.edgeReveal && workspaceBarManager.isPointerRevealed(on: monitor.id)
     }
 
     func isWorkspaceBarVisible(on monitor: Monitor, resolved: ResolvedBarSettings? = nil) -> Bool {
         let effective = resolved ?? settings.workspaceBar.resolved(for: monitor)
         guard isWorkspaceBarConfiguredVisible(on: monitor, resolved: effective) else { return false }
         return !isWorkspaceBarSuppressedByNativeFullscreen(on: monitor, resolved: effective)
+            && !workspaceBarManager.coversNativeMenuBarItems(on: monitor, resolved: effective)
+    }
+
+    func canAutoHideWorkspaceBar(on monitor: Monitor, resolved: ResolvedBarSettings) -> Bool {
+        resolved.autoHide && isWorkspaceBarEnabled(on: monitor, resolved: resolved)
+            && !isWorkspaceBarSuppressedByNativeFullscreen(on: monitor, resolved: resolved)
     }
 
     private func isWorkspaceBarSuppressedByNativeFullscreen(
         on monitor: Monitor,
         resolved: ResolvedBarSettings
     ) -> Bool {
-        guard settings.workspaceBar.hideInNativeFullscreen || resolved.notchMode == .fillLeftOfNotch else {
+        guard settings.workspaceBar.resolvedHideInNativeFullscreen || resolved.notchMode == .fillLeftOfNotch else {
             return false
         }
         let topology = workspaceManager.spaceTopology

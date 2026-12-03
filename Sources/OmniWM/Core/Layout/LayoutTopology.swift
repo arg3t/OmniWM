@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
-enum ActiveLayoutKind: Equatable {
+enum ActiveLayoutKind: String, Equatable {
     case niri
     case dwindle
     case stack

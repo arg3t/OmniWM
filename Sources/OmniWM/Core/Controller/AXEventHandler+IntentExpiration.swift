@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -37,6 +37,10 @@ extension AXEventHandler {
             controller.focusPolicyEngine.handleLeaseDeadlineExpired(owner: owner, intentId: intentId)
 
         case let .sameAppCloseProbe(payload):
+            if hasPendingLifecycleDestruction(payload.focusedToken) {
+                lifecycleQueries.deferredCloseProbeExpiration = intentId
+                return
+            }
             if hasPendingSameAppCloseHandoff(payload.focusedToken) {
                 return
             }

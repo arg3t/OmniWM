@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -24,16 +24,6 @@ private func localizedModifierName(_ name: String) -> String {
     }.joined(separator: "+")
 }
 
-extension AppearanceMode {
-    var localizedDisplayName: String {
-        switch self {
-        case .automatic: String(localized: "Automatic")
-        case .light: String(localized: "Light")
-        case .dark: String(localized: "Dark")
-        }
-    }
-}
-
 extension LayoutType {
     var localizedDisplayName: String {
         switch self {
@@ -41,7 +31,7 @@ extension LayoutType {
         case .niri: String(localized: "Niri (Scrolling)")
         case .dwindle: String(localized: "Dwindle (BSP)")
         case .stack: String(localized: "Stack (dwm)")
-    }
+        }
     }
 }
 
@@ -75,6 +65,15 @@ extension CenterFocusedColumn {
     }
 }
 
+extension DwindleGroupDrag {
+    var localizedDisplayName: String {
+        switch self {
+        case .group: String(localized: "Move Whole Group")
+        case .window: String(localized: "Move Dragged Window")
+        }
+    }
+}
+
 extension TrackpadScrollStyle {
     var localizedDisplayName: String {
         switch self {
@@ -89,6 +88,11 @@ extension ScrollModifierKey {
         switch self {
         case .optionShift: String(localized: "Option+Shift (⌥⇧)")
         case .controlShift: String(localized: "Control+Shift (⌃⇧)")
+        case .commandShift: String(localized: "Command+Shift (⌘⇧)")
+        case .controlOptionShift: String(localized: "Control+Option+Shift (⌃⌥⇧)")
+        case .optionCommandShift: String(localized: "Option+Command+Shift (⌥⌘⇧)")
+        case .controlCommandShift: String(localized: "Control+Command+Shift (⌃⌘⇧)")
+        case .controlOptionCommandShift: String(localized: "Control+Option+Command+Shift (⌃⌥⌘⇧)")
         }
     }
 }
@@ -122,18 +126,6 @@ extension QuakeTerminalBackgroundEffect {
         case .glassRegular: String(localized: "Regular Glass")
         case .glassClear: String(localized: "Clear Glass")
         }
-    }
-}
-
-extension MouseMoveModifierKey {
-    var localizedDisplayName: String {
-        localizedModifierName(displayName)
-    }
-}
-
-extension MouseResizeModifierKey {
-    var localizedDisplayName: String {
-        localizedModifierName(displayName)
     }
 }
 

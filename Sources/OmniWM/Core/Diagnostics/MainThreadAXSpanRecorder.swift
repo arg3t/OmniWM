@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Dispatch
 import Foundation
@@ -15,6 +15,7 @@ enum MainThreadAXSpanTrace {
         case orderWindow = "order-window"
         case closeButtonPress = "close-button-press"
         case setNativeFullscreen = "set-native-fullscreen"
+        case unminimize
         case readFrame = "read-frame"
         case readSubrole = "read-subrole"
         case readRoleAndSubrole = "read-role-subrole"
@@ -31,8 +32,13 @@ enum MainThreadAXSpanTrace {
         case windowServerBounds = "ws-window-bounds"
         case windowServerQuery = "ws-window-query"
         case windowServerBatchQuery = "ws-window-batch-query"
+        case focusCoverageQuery = "focus-coverage-query"
         case windowServerVisibleQuery = "ws-visible-window-query"
         case windowServerCommit = "ws-transaction-commit"
+        case screenCapturePreflight = "screen-capture-preflight"
+        case borderLiveBounds = "border-live-bounds"
+        case focusProbe = "focus-probe"
+        case hiddenBarRunningApps = "hidden-bar-running-apps"
 
         var minimumNanoseconds: UInt64 {
             switch self {
@@ -40,7 +46,8 @@ enum MainThreadAXSpanTrace {
                  .windowServerQuery,
                  .windowServerBatchQuery,
                  .windowServerVisibleQuery,
-                 .windowServerCommit:
+                 .windowServerCommit,
+                 .borderLiveBounds:
                 MainThreadAXSpanTrace.windowServerMinimumNanoseconds
             default:
                 0
@@ -61,7 +68,7 @@ enum MainThreadAXSpanTrace {
     }
 
     static let windowServerMinimumNanoseconds: UInt64 = 1_000_000
-    static let capturePolicy = "mainThreadSpans=AX-all,WindowServer-duration-at-least-1000us"
+    static let capturePolicy = "mainThreadSpans=AX-all,focus-coverage-all,WindowServer-duration-at-least-1000us"
 
     static let shared = SessionTraceRecorder<Record>(
         sectionTitle: "Main Thread AX Spans",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -7,7 +7,7 @@ import QuartzCore
 
 extension WorkspaceManager {
     @discardableResult
-    func recordReconcileEvent(_ event: WMEvent) -> ReconcileTxn {
+    func recordReconcileEvent(_ event: WMEvent, preMutate: () -> Void = {}) -> ReconcileTxn {
         if case let .viewportForgotten(workspaceIds, _) = event {
             removeAnimationMotions(for: workspaceIds)
         }
@@ -17,13 +17,19 @@ extension WorkspaceManager {
         let txn = commitWorldEvent(
             event,
             monitors: monitors,
+            preMutate: preMutate,
             resolvePlan: { plan, token, snapshot in
                 let plan = self.resolvedRestorePlan(plan, for: token, event: event, snapshot: snapshot)
                 return self.applyActionPlan(plan, to: token)
             }
         )
+        if case let .workspaceAssigned(token, _, destination, _, _) = event,
+           entry(for: token)?.target.hostedMetadata?.role == .main
+        {
+            onHostedFamilyWorkspaceChanged?(token, destination)
+        }
         if txn.plan.mutatesRuntimeState || eventRequiresRuntimeInvalidation(event) {
-            noteInvalidation(for: event)
+            noteInvalidation(for: event, plan: txn.plan)
         }
         noteAuxiliaryFocusInvalidationIfNeeded(for: event, previousFocus: previousFocus, plan: txn.plan)
         if let viewportWorkspaceId {

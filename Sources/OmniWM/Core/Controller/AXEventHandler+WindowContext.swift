@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -8,6 +8,18 @@ enum WindowServerIdentityResolution {
     case exact(token: WindowToken, info: WindowServerInfo)
     case mismatched
     case unavailable
+
+    init(windowId: UInt32, info: WindowServerInfo?) {
+        guard let info else {
+            self = .unavailable
+            return
+        }
+        guard info.id == windowId else {
+            self = .mismatched
+            return
+        }
+        self = .exact(token: WindowToken(pid: info.pid, windowId: Int(windowId)), info: info)
+    }
 
     var token: WindowToken? {
         guard case let .exact(token, _) = self else { return nil }
@@ -36,18 +48,6 @@ extension AXEventHandler {
             return false
         }
         return controller.workspaceManager.activeWorkspace(on: monitorId)?.id == workspaceId
-    }
-
-    func rescanAppThatLostFocus() {
-        guard let controller else { return }
-        let focusedToken = controller.workspaceManager.nativeManagedFocusToken
-        guard focusedToken != nil || controller.workspaceManager.externalFocusToken != nil else { return }
-        defer { previouslyFocusedManagedToken = focusedToken }
-        guard let previousToken = previouslyFocusedManagedToken,
-              previousToken != focusedToken,
-              controller.workspaceManager.entry(for: previousToken) != nil
-        else { return }
-        requestTargetedFullRescan(for: [previousToken.pid])
     }
 
     static func effectivePlacementOrigin(
@@ -87,7 +87,8 @@ extension AXEventHandler {
                 focusedMonitorId: context.focusedMonitorId,
                 interactionWorkspaceId: context.interactionWorkspaceId,
                 interactionMonitorId: context.interactionMonitorId,
-                createdAt: context.createdAt
+                createdAt: context.createdAt,
+                initialPlacementAnchor: context.initialPlacementAnchor
             )
             createPlacementContextsByWindowId[windowId] = mergedContext
             return mergedContext
@@ -105,7 +106,10 @@ extension AXEventHandler {
         controller: WMController,
         nativeSpaceMonitorId: Monitor.ID? = nil
     ) -> WindowCreatePlacementContext {
-        let focusedWorkspaceId = resolveFocusedPlacementWorkspaceId(controller: controller)
+        var initialPlacementAnchor: WindowToken?
+        let focusedWorkspaceId = resolveFocusedPlacementWorkspaceId(
+            controller: controller, initialPlacementAnchor: &initialPlacementAnchor
+        )
         let interactionMonitorId = controller.workspaceManager.interactionMonitorId
         let interactionWorkspaceId = interactionMonitorId.flatMap {
             controller.workspaceManager.activeWorkspaceOrFirst(on: $0)?.id
@@ -120,7 +124,8 @@ extension AXEventHandler {
             },
             interactionWorkspaceId: interactionWorkspaceId,
             interactionMonitorId: interactionMonitorId,
-            createdAt: Date()
+            createdAt: Date(),
+            initialPlacementAnchor: initialPlacementAnchor
         )
     }
 
@@ -134,12 +139,15 @@ extension AXEventHandler {
     }
 
     private func resolveFocusedPlacementWorkspaceId(
-        controller: WMController
+        controller: WMController, initialPlacementAnchor: inout WindowToken?
     ) -> WorkspaceDescriptor.ID? {
         guard let focusedToken = controller.workspaceManager.nativeManagedFocusToken,
               let workspaceId = controller.workspaceManager.workspace(for: focusedToken)
         else {
             return nil
+        }
+        if controller.initialPlacementPolicies.canUseFocusedTab {
+            initialPlacementAnchor = focusedToken
         }
         return workspaceId
     }
@@ -195,7 +203,7 @@ extension AXEventHandler {
         token: WindowToken,
         placement: WorkspacePlacementResolution,
         createPlacementContext: WindowCreatePlacementContext?,
-        windowFrame: CGRect?,
+        appKitFrame: CGRect?,
         controller: WMController
     ) {
         recordNiriCreateFocusTrace(
@@ -209,7 +217,7 @@ extension AXEventHandler {
                     focusedWorkspaceId: createPlacementContext?.focusedWorkspaceId,
                     focusedMonitorId: createPlacementContext?.focusedMonitorId,
                     nativeSpaceMonitorId: createPlacementContext?.nativeSpaceMonitorId,
-                    frameMonitorId: placementTraceMonitorId(for: windowFrame, controller: controller),
+                    frameMonitorId: controller.placementResolver.monitorForAppKitFrame(appKitFrame)?.id,
                     interactionWorkspaceId: createPlacementContext?.interactionWorkspaceId,
                     interactionMonitorId: createPlacementContext?.interactionMonitorId,
                     ruleSkipReason: placement.ruleSkipReason
@@ -218,41 +226,17 @@ extension AXEventHandler {
         )
     }
 
-    private func placementTraceMonitorId(
-        for frame: CGRect?,
-        controller: WMController
-    ) -> Monitor.ID? {
-        guard let frame, !frame.isNull, !frame.isEmpty else { return nil }
-        return frame.center.monitorApproximation(in: controller.workspaceManager.monitors)?.id
-    }
-
     func resolveWindowInfo(_ windowId: UInt32) -> WindowServerInfo? {
         windowInfoProvider(windowId)
     }
 
-    func resolveWindowInfo(_ windowIds: Set<UInt32>) -> [UInt32: WindowServerInfo] {
+    func resolveWindowInfo(_ windowIds: Set<UInt32>) async throws -> [UInt32: WindowServerInfo] {
         guard !windowIds.isEmpty else { return [:] }
-        return windowInfoBatchProvider(windowIds) ?? [:]
+        return try await windowInfoBatchProvider(windowIds) ?? [:]
     }
 
     func resolveWindowServerIdentity(_ windowId: UInt32) -> WindowServerIdentityResolution {
-        guard let windowInfo = resolveWindowInfo(windowId) else { return .unavailable }
-        guard windowInfo.id == windowId else { return .mismatched }
-        return .exact(
-            token: WindowToken(pid: windowInfo.pid, windowId: Int(windowId)),
-            info: windowInfo
-        )
-    }
-
-    func resolveWindowToken(_ windowId: UInt32) -> WindowToken? {
-        resolveWindowServerIdentity(windowId).token
-    }
-
-    func resolveTrackedToken(_ windowId: UInt32) -> WindowToken? {
-        guard let controller,
-              let token = resolveWindowToken(windowId)
-        else { return nil }
-        return controller.workspaceManager.entry(for: token)?.token
+        WindowServerIdentityResolution(windowId: windowId, info: resolveWindowInfo(windowId))
     }
 
     func resolveTrackedTokenForDestruction(
@@ -296,15 +280,5 @@ extension AXEventHandler {
             return false
         }
         return controller.isManagedWindowDisplayable(entry.token)
-    }
-
-    func updateManagedReplacementTitle(windowInfo: WindowServerInfo, token: WindowToken) {
-        guard let controller,
-              let entry = controller.workspaceManager.entry(for: token),
-              let title = windowInfo.title ?? AXWindowService.titlePreferFast(windowId: windowInfo.id)
-        else {
-            return
-        }
-        _ = controller.workspaceManager.updateManagedReplacementTitle(title, for: entry.token)
     }
 }

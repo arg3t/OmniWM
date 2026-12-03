@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -37,39 +37,55 @@ final class NiriAxisSolverTests: XCTestCase {
             availableSpace: 1000,
             gapSize: 0
         )
-        XCTAssertEqual(outputs[0].value, 600, accuracy: 0.001)
-        XCTAssertEqual(outputs[1].value, 400, accuracy: 0.001)
+        XCTAssertEqual(outputs[0].value, 600)
+        XCTAssertEqual(outputs[1].value, 400)
     }
 
-    func testInfeasibleEqualMinsScaleProportionally() {
+    func testWeightedMaximumRedistributesSpaceToAnUncappedNeighbor() {
+        let space: CGFloat = 900
+        let maximum = space / 3
         let outputs = NiriAxisSolver.solve(
-            windows: [auto(min: 800), auto(min: 800)],
-            availableSpace: 1000,
-            gapSize: 0
+            windows: [auto(max: maximum), auto()], availableSpace: space, gapSize: 0
         )
-        XCTAssertEqual(outputs[0].value, 500, accuracy: 0.001)
-        XCTAssertEqual(outputs[1].value, 500, accuracy: 0.001)
-        XCTAssertTrue(outputs.allSatisfy(\.wasConstrained))
+
+        XCTAssertEqual(outputs[0].value, maximum)
+        XCTAssertEqual(outputs[1].value, space - maximum)
+        XCTAssertTrue(outputs[0].wasConstrained)
+        XCTAssertFalse(outputs[1].wasConstrained)
     }
 
-    func testInfeasibleUnequalMinsPreserveRatioWithoutCollapse() {
-        let outputs = NiriAxisSolver.solve(
-            windows: [auto(min: 900), auto(min: 300)],
-            availableSpace: 800,
-            gapSize: 0
-        )
-        XCTAssertEqual(outputs[0].value, 600, accuracy: 0.001)
-        XCTAssertEqual(outputs[1].value, 200, accuracy: 0.001)
+    func testWeightedMaximumRecomputesMinimumPinsBeforeRedistributing() {
+        let space: CGFloat = 1000
+        let minimum = space / 5
+        let maximum = space / 20
+        let inputs = [auto(min: minimum), auto(max: maximum), auto(weight: 8)]
+
+        let outputs = NiriAxisSolver.solve(windows: inputs, availableSpace: space, gapSize: 0)
+
+        XCTAssertEqual(outputs[0].value, minimum)
+        XCTAssertEqual(outputs[1].value, maximum)
+        XCTAssertEqual(outputs[2].value, space - minimum - maximum)
+        XCTAssertTrue(outputs[0].wasConstrained)
+        XCTAssertTrue(outputs[1].wasConstrained)
+        XCTAssertFalse(outputs[2].wasConstrained)
     }
 
-    func testInfeasibleIgnoresFixedValues() {
-        let outputs = NiriAxisSolver.solve(
-            windows: [fixed(value: 900, min: 100), auto(min: 700)],
-            availableSpace: 600,
-            gapSize: 0
-        )
-        XCTAssertEqual(outputs[0].value, 75, accuracy: 0.001)
-        XCTAssertEqual(outputs[1].value, 525, accuracy: 0.001)
+    func testInfeasibleInputsPreserveMinimumRatiosAndBackstop() {
+        let cases: [(String, [NiriAxisSolver.Input], CGFloat, [CGFloat])] = [
+            ("equalMinima", [auto(min: 800), auto(min: 800)], 1000, [500, 500]),
+            ("unequalMinima", [auto(min: 900), auto(min: 300)], 800, [600, 200]),
+            ("fixedValue", [fixed(value: 900, min: 100), auto(min: 700)], 600, [75, 525]),
+            ("zeroSpace", [auto(min: 500), auto(min: 500)], 0, [1, 1])
+        ]
+        for (label, inputs, space, expected) in cases {
+            let outputs = NiriAxisSolver.solve(windows: inputs, availableSpace: space, gapSize: 0)
+            XCTAssertEqual(outputs.count, 2, label)
+            guard outputs.count == 2 else { continue }
+            for (output, value) in zip(outputs, expected) {
+                XCTAssertEqual(output.value, value, label)
+                XCTAssertTrue(output.wasConstrained, label)
+            }
+        }
     }
 
     func testFeasibleFixedSurplusScalingKeepsEveryFixedTileAboveItsMin() {
@@ -80,16 +96,7 @@ final class NiriAxisSolverTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(outputs[0].value, 100)
         XCTAssertGreaterThanOrEqual(outputs[1].value, 290)
-        XCTAssertEqual(outputs[0].value + outputs[1].value, 1000, accuracy: 0.01)
-    }
-
-    func testDegenerateSpaceKeepsOnePixelBackstop() {
-        let outputs = NiriAxisSolver.solve(
-            windows: [auto(min: 500), auto(min: 500)],
-            availableSpace: 0,
-            gapSize: 0
-        )
-        XCTAssertTrue(outputs.allSatisfy { $0.value >= 1 })
+        XCTAssertEqual(outputs[0].value + outputs[1].value, 1000)
     }
 
     func testTabbedOversizedMinOverflows() {
@@ -99,14 +106,14 @@ final class NiriAxisSolverTests: XCTestCase {
             gapSize: 0,
             isTabbed: true
         )
-        XCTAssertEqual(outputs[0].value, 2000, accuracy: 0.001)
-        XCTAssertEqual(outputs[1].value, 2000, accuracy: 0.001)
+        XCTAssertEqual(outputs[0].value, 2000)
+        XCTAssertEqual(outputs[1].value, 2000)
     }
 
     func testLayoutCacheInvalidatesWhenWindowConstraintsChange() throws {
         let fixture = try makeStackedEngine()
         let initialFrames = layout(fixture)
-        XCTAssertEqual(try XCTUnwrap(initialFrames[fixture.first.token]).height, 400, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(initialFrames[fixture.first.token]).height, 400)
 
         fixture.engine.updateWindowConstraints(
             for: fixture.first.token,
@@ -120,8 +127,8 @@ final class NiriAxisSolverTests: XCTestCase {
         )
 
         let constrainedFrames = layout(fixture)
-        XCTAssertEqual(try XCTUnwrap(constrainedFrames[fixture.first.token]).height, 600, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(constrainedFrames[fixture.second.token]).height, 200, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(constrainedFrames[fixture.first.token]).height, 600)
+        XCTAssertEqual(try XCTUnwrap(constrainedFrames[fixture.second.token]).height, 200)
     }
 
     func testLayoutCacheInvalidatesWhenSecondaryPresetsChange() throws {
@@ -130,13 +137,13 @@ final class NiriAxisSolverTests: XCTestCase {
         fixture.engine.presetWindowSecondarySpans = [.proportion(0.25)]
 
         let proportionalFrames = layout(fixture)
-        XCTAssertEqual(try XCTUnwrap(proportionalFrames[fixture.first.token]).height, 200, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(proportionalFrames[fixture.first.token]).height, 200)
 
         fixture.engine.presetWindowSecondarySpans = [.fixed(500)]
 
         let fixedFrames = layout(fixture)
-        XCTAssertEqual(try XCTUnwrap(fixedFrames[fixture.first.token]).height, 500, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(fixedFrames[fixture.second.token]).height, 300, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(fixedFrames[fixture.first.token]).height, 500)
+        XCTAssertEqual(try XCTUnwrap(fixedFrames[fixture.second.token]).height, 300)
     }
 
     func testLayoutCacheInvalidatesWhenProjectionMembershipChanges() throws {
@@ -153,7 +160,7 @@ final class NiriAxisSolverTests: XCTestCase {
         )
 
         XCTAssertNil(excludedFrames[fixture.first.token])
-        XCTAssertEqual(try XCTUnwrap(excludedFrames[fixture.second.token]).height, 800, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(excludedFrames[fixture.second.token]).height, 800)
     }
 
     func testLayoutCacheSeparatesOrientations() throws {
@@ -170,8 +177,43 @@ final class NiriAxisSolverTests: XCTestCase {
             orientation: .vertical
         )
 
-        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.first.token]).height, 200, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.first.token]).width, 500, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.first.token]).height, 200)
+        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.first.token]).width, 500)
+    }
+
+    func testLayoutCacheTracksAvailableSpaceAndGaps() throws {
+        let fixture = try makeStackedEngine()
+        _ = layout(fixture)
+
+        let resizedFrames = fixture.engine.calculateLayout(
+            state: fixture.state,
+            workspaceId: fixture.workspaceId,
+            monitorFrame: CGRect(x: 0, y: 0, width: 1000, height: 600),
+            gaps: (horizontal: 20, vertical: 20),
+            orientation: .horizontal
+        )
+        XCTAssertEqual(try XCTUnwrap(resizedFrames[fixture.first.token]).height, 270)
+        XCTAssertEqual(try XCTUnwrap(resizedFrames[fixture.second.token]).height, 270)
+
+        let restoredFrames = layout(fixture)
+        XCTAssertEqual(try XCTUnwrap(restoredFrames[fixture.first.token]).height, 400)
+        XCTAssertEqual(try XCTUnwrap(restoredFrames[fixture.second.token]).height, 400)
+    }
+
+    func testLayoutCacheInvalidatesWhenChildIsRemoved() throws {
+        let fixture = try makeStackedEngine()
+        let column = try XCTUnwrap(fixture.engine.column(of: fixture.first))
+        let third = NiriWindow(token: WindowToken(pid: 71_003, windowId: 3))
+        column.insertChild(third, at: column.children.count)
+        let initialFrames = layout(fixture)
+        XCTAssertEqual(try XCTUnwrap(initialFrames[fixture.first.token]).height, 266.5)
+
+        third.detach()
+
+        let remainingFrames = layout(fixture)
+        XCTAssertNil(remainingFrames[third.token])
+        XCTAssertEqual(try XCTUnwrap(remainingFrames[fixture.first.token]).height, 400)
+        XCTAssertEqual(try XCTUnwrap(remainingFrames[fixture.second.token]).height, 400)
     }
 
     func testInvalidSecondaryPresetsKeepWeightedFallbackInBothOrientations() throws {
@@ -191,10 +233,10 @@ final class NiriAxisSolverTests: XCTestCase {
             orientation: .vertical
         )
 
-        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.first.token]).height, 400, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.second.token]).height, 400, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.first.token]).width, 500, accuracy: 0.001)
-        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.second.token]).width, 500, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.first.token]).height, 400)
+        XCTAssertEqual(try XCTUnwrap(horizontalFrames[fixture.second.token]).height, 400)
+        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.first.token]).width, 500)
+        XCTAssertEqual(try XCTUnwrap(verticalFrames[fixture.second.token]).width, 500)
     }
 
     private func makeStackedEngine() throws -> (

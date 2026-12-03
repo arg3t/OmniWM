@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -35,8 +35,12 @@ enum NiriMonitorPlaneGeometry {
         hiddenPlacementMonitor: HiddenPlacementMonitorContext?,
         hiddenPlacementMonitors: [HiddenPlacementMonitorContext]
     ) -> AxisHideEdge? {
+        guard let rect = hiddenPlacementMonitor.map({
+            crossAxisClipped(renderedRect, to: $0.frame, orientation: orientation)
+        }) ?? renderedRect
+        else { return nil }
         let (minimumOverflow, maximumOverflow) = overflowRects(
-            of: renderedRect,
+            of: rect,
             beyond: viewportFrame,
             orientation: orientation
         )
@@ -145,6 +149,7 @@ struct NiriSettledCoverageEvaluator {
         let monitors: [HiddenPlacementMonitorContext]
         let orientation: Monitor.Orientation
         let scale: CGFloat
+        var edgePicturesAvailable = true
 
         fileprivate func renderedContainerRect(
             position: CGFloat,
@@ -178,7 +183,17 @@ struct NiriSettledCoverageEvaluator {
             return renderedRect.roundedToPhysicalPixels(scale: scale)
         }
 
-        fileprivate func visibleContainerRect(_ renderedRect: CGRect, within revealFrame: CGRect) -> CGRect? {
+        fileprivate func visibleContainerRect(
+            _ renderedRect: CGRect,
+            within revealFrame: CGRect,
+            isActive: Bool
+        ) -> CGRect? {
+            if orientation == .vertical, !edgePicturesAvailable, !isActive,
+               renderedRect.maxY > sourceMonitor.frame.maxY,
+               monitors.contains(where: { $0.id != sourceMonitor.id })
+            {
+                return nil
+            }
             if NiriSettledCoverageEvaluator.primaryIntersects(
                 renderedRect,
                 revealFrame,
@@ -294,7 +309,9 @@ struct NiriSettledCoverageEvaluator {
                 viewPosition: viewPosition
             )
 
-            if let visibleRect = input.visibleContainerRect(renderedRect, within: revealFrame) {
+            if let visibleRect = input.visibleContainerRect(
+                renderedRect, within: revealFrame, isActive: index == input.activeIndex
+            ) {
                 let start = primaryOrigin(of: visibleRect, orientation: input.orientation)
                 let end = primaryMaximum(of: visibleRect, orientation: input.orientation)
                 let uncoveredStart = max(start, coveredEnd)
@@ -408,19 +425,16 @@ extension NiriLayoutEngine {
         guard settings.centerFocusedColumn != .always else { return false }
 
         guard singleWindowLayoutContext(
-            in: context.workspaceId,
-            excluding: projectionExclusions(in: context.workspaceId)
-        ) == nil,
-            let sourceMonitor = monitorForWorkspace(context.workspaceId)
+                  in: context.workspaceId,
+                  excluding: projectionExclusions(in: context.workspaceId)
+              ) == nil,
+              let sourceMonitor = monitorForWorkspace(context.workspaceId)
         else {
             return false
         }
 
-        return withProjectedViewport(
-            state: &state,
-            context: context
-        ) { containers, projectedState in
-            guard !(settings.alwaysCenterSingleColumn && containers.count == 1),
+        return withProjectedViewport(state: &state, context: context) { containers, projectedState in
+            guard !centresWholeStrip(containers, context: context),
                   containers.count > 1,
                   containers.allSatisfy({ $0.effectiveSizingMode == .normal }),
                   let selectedNodeId = projectedState.selectedNodeId,
@@ -428,17 +442,14 @@ extension NiriLayoutEngine {
                   !isExcludedFromProjection(selectedNode.token, in: context.workspaceId),
                   let selectedContainer = findColumn(containing: selectedNode, in: context.workspaceId),
                   selectedContainer.effectiveSizingMode == .normal,
-                  let selectedIndex = containers.firstIndex(where: { $0 === selectedContainer })
+                  let selectedIndex = containers.firstIndex(where: { $0 === selectedContainer }),
+                  let spans = settledCoverageSpans(in: containers, orientation: context.orientation)
             else {
                 return false
             }
 
-            guard let spans = settledCoverageSpans(in: containers, orientation: context.orientation) else {
-                return false
-            }
-
             let activeIndex = projectedState.activeColumnIndex.clamped(to: 0 ... containers.count - 1)
-            let offset = NiriSettledCoverageEvaluator.bestOffset(
+            let offset = settledCoverageOffset(
                 for: .init(
                     containerSpans: spans,
                     selectedIndex: selectedIndex,
@@ -449,7 +460,8 @@ extension NiriLayoutEngine {
                     sourceMonitor: HiddenPlacementMonitorContext(sourceMonitor),
                     monitors: monitors.values.map(HiddenPlacementMonitorContext.init),
                     orientation: context.orientation,
-                    scale: sourceMonitor.scale
+                    scale: sourceMonitor.scale,
+                    edgePicturesAvailable: edgePicturesAvailable
                 )
             )
             guard abs(offset - projectedState.viewOffset) > 0.0001 else { return false }
@@ -468,7 +480,7 @@ extension NiriLayoutEngine {
         for container in containers {
             let span: CGFloat = switch orientation {
             case .horizontal: container.settledWidth
-            case .vertical: container.cachedHeight
+            case .vertical: container.settledHeight
             }
             guard span > 0 else { return nil }
             spans.append(span)

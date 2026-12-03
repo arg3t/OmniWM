@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -153,12 +153,6 @@ enum SystemAPIProbes {
         } else {
             tests.append(PrivateAPISelfTest("IOPMAssertionCreateWithDescription", .failed, "create=\(createResult)"))
         }
-        let availability = IssueRewritingFactory.make()?.availability ?? .unsupported
-        tests.append(PrivateAPISelfTest(
-            "FoundationModels availability",
-            availability == .available ? .works : .inconclusive,
-            "\(availability)"
-        ))
         tests.append(slpsFocusProbe())
         tests.append(PrivateAPISelfTest("GhosttyKit", .inconclusive, "statically linked; surface lifecycle not probed"))
         return tests

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
 public enum OmniWMIPCProtocol {
-    public static let version = 17
+    public static let version = 23
 }
 
 public struct IPCNoPayload: Codable, Equatable, Sendable {
@@ -20,6 +20,10 @@ public enum IPCRequestKind: String, Codable, Equatable, Sendable {
     case rule
     case workspace
     case window
+    case windowMark = "window-mark"
+    case windowGather = "window-gather"
+    case dwindle
+    case shell
     case subscribe
 }
 
@@ -32,6 +36,10 @@ public enum IPCResponseKind: String, Codable, Equatable, Sendable {
     case rule
     case workspace
     case window
+    case windowMark = "window-mark"
+    case windowGather = "window-gather"
+    case dwindle
+    case shell
     case subscribe
     case error
 
@@ -53,6 +61,14 @@ public enum IPCResponseKind: String, Codable, Equatable, Sendable {
             self = .workspace
         case .window:
             self = .window
+        case .windowMark:
+            self = .windowMark
+        case .windowGather:
+            self = .windowGather
+        case .dwindle:
+            self = .dwindle
+        case .shell:
+            self = .shell
         case .subscribe:
             self = .subscribe
         }
@@ -78,23 +94,27 @@ public enum IPCErrorCode: String, Codable, Equatable, Sendable, Error {
     case staleWindowId = "stale_window_id"
     case notFound = "not_found"
     case noChange = "no_change"
+    case attachedWindow = "attached_window_follows_parent"
     case windowActionFailed = "window_action_failed"
     case workspaceAssignmentConflict = "workspace_assignment_conflict"
     case workspaceStateConflict = "workspace_state_conflict"
     case captureStateConflict = "capture_state_conflict"
+    case staleMark = "stale_mark"
+    case unknownMark = "unknown_mark"
+    case noFocusedWindow = "no_focused_window"
+    case selfSummon = "self_summon"
+    case hiddenWindow = "hidden_window"
+    case unsupportedLayout = "unsupported_layout"
+    case duplicateMark = "duplicate_mark"
+    case invalidMark = "invalid_mark"
+    case ineligibleWindow = "ineligible_window"
+    case doesNotFit = "does_not_fit"
+    case staleRevision = "stale_revision"
+    case wrongWorkspace = "wrong_workspace"
+    case membershipMismatch = "membership_mismatch"
+    case focusConflict = "focus_conflict"
+    case busy
     case internalError = "internal_error"
-}
-
-public enum IPCDirection: String, Codable, Equatable, Sendable {
-    case left
-    case right
-    case up
-    case down
-}
-
-public enum IPCResizeAxis: String, Codable, Equatable, Sendable {
-    case horizontal
-    case vertical
 }
 
 public enum IPCWindowMode: String, Codable, Equatable, Sendable {
@@ -102,18 +122,22 @@ public enum IPCWindowMode: String, Codable, Equatable, Sendable {
     case floating
 }
 
-public enum IPCWorkspaceLayout: String, Codable, Equatable, Sendable {
-    case defaultLayout = "default"
-    case niri
-    case dwindle
-    case stack
-}
-
 public enum IPCHiddenReason: String, Codable, Equatable, Sendable {
     case workspaceInactive = "workspace-inactive"
     case tabInactive = "tab-inactive"
     case layoutTransient = "layout-transient"
     case scratchpad
+}
+
+public enum IPCColumnViewport: String, Codable, CaseIterable, Equatable, Sendable {
+    case before
+    case intersecting
+    case after
+}
+
+public enum IPCColumnDisplayMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case normal
+    case tabbed
 }
 
 public enum IPCLayoutReason: String, Codable, Equatable, Sendable {
@@ -131,15 +155,10 @@ public enum IPCDisplayOrientation: String, Codable, Equatable, Sendable {
     case vertical
 }
 
-public enum IPCRuleLayout: String, Codable, Equatable, Sendable {
+public enum IPCRuleLayout: String, Codable, CaseIterable, Equatable, Sendable {
     case auto
     case tile
     case float
-}
-
-public enum IPCResizeOperation: String, Codable, Equatable, Sendable {
-    case grow
-    case shrink
 }
 
 public struct IPCWorkspaceRef: Codable, Equatable, Sendable {
@@ -199,6 +218,30 @@ public struct IPCSize: Codable, Equatable, Sendable {
     public init(width: Double, height: Double) {
         self.width = width
         self.height = height
+    }
+}
+
+public struct IPCSpan: Codable, Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+
+    public init(start: Double, end: Double) {
+        self.start = start
+        self.end = end
+    }
+}
+
+public struct IPCInsets: Codable, Equatable, Sendable {
+    public let top: Double
+    public let left: Double
+    public let bottom: Double
+    public let right: Double
+
+    public init(top: Double, left: Double, bottom: Double, right: Double) {
+        self.top = top
+        self.left = left
+        self.bottom = bottom
+        self.right = right
     }
 }
 

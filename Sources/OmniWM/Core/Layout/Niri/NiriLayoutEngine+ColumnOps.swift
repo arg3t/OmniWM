@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -100,7 +100,7 @@ extension NiriLayoutEngine {
             window.animateMoveFrom(
                 displacement: displacement,
                 clock: animationClock,
-                config: windowMovementAnimationConfig,
+                config: context.motion.scaled(windowMovementAnimationConfig),
                 displayRefreshRate: displayRefreshRate(in: context.workspaceId),
                 animated: context.motion.animationsEnabled
             )
@@ -174,6 +174,8 @@ extension NiriLayoutEngine {
 
         let newColumn = NiriContainer()
         switch sizingPolicy {
+        case .workspaceDefault where policies.keepsSizeOnUnstack:
+            copyContainerSizingState(from: sourceColumn, to: newColumn)
         case .workspaceDefault:
             initializeNewContainerSizing(newColumn, in: context.workspaceId)
         case .inheritSource:
@@ -247,7 +249,11 @@ extension NiriLayoutEngine {
         let columns = projectedColumns(in: workspaceId)
         guard !columns.isEmpty else { return false }
 
-        let resolvedWidth = resolvedContainerResetPrimarySpan(in: workspaceId)
+        for projectedColumn in columns {
+            beginManualPrimarySpanResize(projectedColumn.column, in: workspaceId, orientation: orientation)
+        }
+
+        let resolvedWidth = configuredContainerResetPrimarySpan(in: workspaceId)
         switch orientation {
         case .horizontal:
             let targetPixels = (workingFrame.width - gaps) * resolvedWidth.proportion - gaps
@@ -265,7 +271,7 @@ extension NiriLayoutEngine {
                         to: projectedWidthBounds(for: column, workspaceId: workspaceId)
                     ),
                     clock: animationClock,
-                    config: windowMovementAnimationConfig,
+                    config: motion.scaled(windowMovementAnimationConfig),
                     displayRefreshRate: displayRefreshRate(in: workspaceId),
                     animated: motion.animationsEnabled
                 )
@@ -275,24 +281,45 @@ extension NiriLayoutEngine {
                 }
             }
         case .vertical:
-            let targetPixels = (workingFrame.height - gaps) * resolvedWidth.proportion - gaps
-            for projectedColumn in columns {
-                let column = projectedColumn.column
-                column.height = .proportion(resolvedWidth.proportion)
-                column.isFullHeight = false
-                column.savedHeight = nil
-                column.hasManualSingleWindowHeightOverride = false
-                column.cachedHeight = clampedSpan(
-                    targetPixels,
-                    to: projectedHeightBounds(for: column, workspaceId: workspaceId)
-                )
-
-                for window in projectedColumn.windows {
-                    window.windowWidth = .auto(weight: 1)
-                }
-            }
+            balanceColumnHeights(
+                columns,
+                proportion: resolvedWidth.proportion,
+                targetPixels: (workingFrame.height - gaps) * resolvedWidth.proportion - gaps,
+                in: workspaceId,
+                motion: motion
+            )
         }
         return true
+    }
+
+    private func balanceColumnHeights(
+        _ columns: [NiriProjectedColumn],
+        proportion: CGFloat,
+        targetPixels: CGFloat,
+        in workspaceId: WorkspaceDescriptor.ID,
+        motion: MotionSnapshot
+    ) {
+        for projectedColumn in columns {
+            let column = projectedColumn.column
+            column.height = .proportion(proportion)
+            column.isFullHeight = false
+            column.savedHeight = nil
+            column.hasManualSingleWindowHeightOverride = false
+            column.animateHeightTo(
+                newHeight: clampedSpan(
+                    targetPixels,
+                    to: projectedHeightBounds(for: column, workspaceId: workspaceId)
+                ),
+                clock: animationClock,
+                config: motion.scaled(windowMovementAnimationConfig),
+                displayRefreshRate: displayRefreshRate(in: workspaceId),
+                animated: motion.animationsEnabled
+            )
+
+            for window in projectedColumn.windows {
+                window.windowWidth = .auto(weight: 1)
+            }
+        }
     }
 
     func ensureColumnVisible(

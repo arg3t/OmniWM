@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -28,8 +28,12 @@ extension NiriLayoutHandler {
         guard let controller, let engine = controller.niriEngine else { return }
 
         state.selectedNodeId = node.id
+        state.clickFocusedNodeId = options.clickFocusWithoutScrolling ? node.id : nil
         let usesSingleWindowFit = engine.singleWindowLayoutContext(in: workspaceId) != nil
-        if usesSingleWindowFit {
+        if usesSingleWindowFit,
+           engine.effectiveSettings(in: workspaceId).edgeOverscroll == .disabled
+           || (options.ensureVisible && !options.preserveViewportAnchor)
+        {
             if state.activeColumnIndex != 0 || state.viewOffset != 0
                 || state.activatePrevColumnOnRemoval != nil || state.viewOffsetToRestore != nil
             {
@@ -126,7 +130,7 @@ extension NiriLayoutHandler {
         }
 
         let gap = controller.innerGap(for: monitor)
-        let workingFrame = controller.insetWorkingFrame(for: monitor)
+        let workingFrame = controller.niriWorkingFrame(for: monitor)
         let orientation = controller.settings.monitors.effectiveOrientation(for: monitor)
 
         switch orientation {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -23,7 +23,7 @@ extension NiriLayoutEngine {
                         column.animateWidthTo(
                             newWidth: clampedTarget,
                             clock: animationClock,
-                            config: windowMovementAnimationConfig,
+                            config: motion.scaled(windowMovementAnimationConfig),
                             displayRefreshRate: displayRefreshRate(in: workspaceId),
                             animated: motion.animationsEnabled
                         )
@@ -35,26 +35,21 @@ extension NiriLayoutEngine {
 
     @discardableResult
     func toggleColumnTabbed(
+        _ column: NiriContainer,
         in workspaceId: WorkspaceDescriptor.ID,
-        state: ViewportState,
         motion: MotionSnapshot,
-        orientation: Monitor.Orientation
+        orientation: Monitor.Orientation,
+        animateWindowMovement: Bool = true
     ) -> Bool {
         assertSanctionedMutation()
-        guard let selectedId = state.selectedNodeId,
-              let selectedNode = findNode(by: selectedId, in: workspaceId),
-              let column = column(of: selectedNode)
-        else {
-            return false
-        }
-
         let newMode: ColumnDisplay = column.displayMode == .normal ? .tabbed : .normal
         return setColumnDisplay(
             newMode,
             for: column,
             in: workspaceId,
             motion: motion,
-            orientation: orientation
+            orientation: orientation,
+            animateWindowMovement: animateWindowMovement
         )
     }
 
@@ -65,7 +60,8 @@ extension NiriLayoutEngine {
         in workspaceId: WorkspaceDescriptor.ID,
         motion: MotionSnapshot,
         orientation: Monitor.Orientation,
-        gaps: CGFloat = 0
+        gaps: CGFloat = 0,
+        animateWindowMovement: Bool = true
     ) -> Bool {
         guard column.displayMode != mode else { return false }
 
@@ -89,7 +85,7 @@ extension NiriLayoutEngine {
         )
         let originDelta = CGPoint(x: prevOrigin.x - newOrigin.x, y: prevOrigin.y - newOrigin.y)
 
-        if windows.count > 1 {
+        if windows.count > 1, motion.animationsEnabled, animateWindowMovement {
             let tileOffsets = projectedSecondaryOffsets(
                 for: windows,
                 effectiveTabbed: false,
@@ -106,11 +102,15 @@ extension NiriLayoutEngine {
                     window.animateMoveFrom(
                         displacement: delta,
                         clock: animationClock,
-                        config: windowMovementAnimationConfig,
+                        config: motion.scaled(windowMovementAnimationConfig),
                         displayRefreshRate: displayRefreshRate(in: workspaceId),
                         animated: motion.animationsEnabled
                     )
                 }
+            }
+        } else if !motion.animationsEnabled {
+            for window in windows where window.hasMoveAnimationsRunning {
+                window.stopMoveAnimations()
             }
         }
 
@@ -168,7 +168,7 @@ extension NiriLayoutEngine {
                 column.animateWidthTo(
                     newWidth: clampedTarget,
                     clock: animationClock,
-                    config: windowMovementAnimationConfig,
+                    config: motion.scaled(windowMovementAnimationConfig),
                     displayRefreshRate: displayRefreshRate(in: workspaceId),
                     animated: motion.animationsEnabled
                 )

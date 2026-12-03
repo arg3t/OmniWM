@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -15,6 +15,7 @@ final class WorkspaceBarRenamePanel {
     private var panel: NonactivatingPanel?
     private var hostingView: NSHostingView<AnyView>?
     var isExemptWindow: (NSWindow) -> Bool = { _ in false }
+    var onVisibilityChanged: (() -> Void)?
 
     private(set) var isVisible = false
 
@@ -26,7 +27,7 @@ final class WorkspaceBarRenamePanel {
     func show(
         currentName: String,
         placeholder: String,
-        anchor: CGRect,
+        attachment: PopupAttachment,
         visibleFrame: CGRect,
         onCommit: @escaping (String) -> Void
     ) {
@@ -45,11 +46,7 @@ final class WorkspaceBarRenamePanel {
             )
         )
         panel.setFrame(
-            NonactivatingPanel.frame(
-                anchor: CGPoint(x: anchor.midX, y: anchor.minY),
-                size: Self.contentSize,
-                screenVisibleFrame: visibleFrame
-            ),
+            attachment.frame(size: Self.contentSize, visibleFrame: visibleFrame),
             display: true
         )
         isVisible = true
@@ -70,6 +67,7 @@ final class WorkspaceBarRenamePanel {
             isExemptWindow: { [weak self] in self?.isExemptWindow($0) == true },
             onDismiss: { [weak self] in self?.dismiss() }
         )
+        onVisibilityChanged?()
     }
 
     func dismiss() {
@@ -80,6 +78,7 @@ final class WorkspaceBarRenamePanel {
         ownedWindowRegistry.unregister(surfaceId: Self.surfaceId)
         focusPolicyEngine.endLease(owner: .workspaceBarRename)
         hostingView?.rootView = AnyView(EmptyView())
+        onVisibilityChanged?()
     }
 
     private func makePanel() -> NonactivatingPanel {

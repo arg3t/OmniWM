@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -35,14 +35,7 @@ extension LayoutRefreshController {
             }
             return nil
         }
-        if let entry = existingEntry, let minimized = candidate.minimizedAttribute {
-            controller.axEventHandler.updateWindowMinimizedState(
-                minimized,
-                token: entry.token,
-                requestRefresh: false
-            )
-            existingEntry = controller.workspaceManager.entry(for: entry.token)
-        }
+        existingEntry = updateFullRescanNativeVisibility(candidate, entry: existingEntry, context: context)
         if let existingEntry {
             progress.affectedWorkspaceIds.insert(existingEntry.workspaceId)
         }
@@ -55,6 +48,38 @@ extension LayoutRefreshController {
             controller: controller
         ) else { return nil }
         return FullRescanCandidateIdentity(token: token, existingEntry: existingEntry, bundleId: bundleId)
+    }
+
+    private func updateFullRescanNativeVisibility(
+        _ candidate: FullRescanWindowCandidate,
+        entry: WindowState?,
+        context: FullRescanMutationContext
+    ) -> WindowState? {
+        let controller = context.controller
+        var existingEntry = entry
+        let wasNativeSuppressed = entry?.observedState.isNativeSuppressed == true
+        if let entry = existingEntry, let minimized = candidate.minimizedAttribute {
+            controller.axEventHandler.updateWindowMinimizedState(
+                minimized,
+                token: entry.token,
+                requestRefresh: false
+            )
+            existingEntry = controller.workspaceManager.entry(for: entry.token)
+        }
+        if let entry = existingEntry {
+            controller.axEventHandler.applyObservedWindowOrdering(
+                candidate.windowServerInfo,
+                token: entry.token,
+                appFullscreen: candidate.isFullscreen(screenFrames: context.screenFrames),
+                requestRefresh: false
+            )
+            existingEntry = controller.workspaceManager.entry(for: entry.token)
+        }
+        if wasNativeSuppressed, let entry = existingEntry, !entry.observedState.isNativeSuppressed {
+            controller.reconcileDisplayableScratchpadMember(entry.token)
+            existingEntry = controller.workspaceManager.entry(for: entry.token)
+        }
+        return existingEntry
     }
 
     private func isEligibleFullRescanCandidate(
@@ -102,9 +127,9 @@ extension LayoutRefreshController {
         let deferredTrackedEntry = decision.disposition == .undecided
             ? existingEntry
             : nil
-        let createPlacementContext = existingEntry == nil
-            ? controller.axEventHandler.pendingCreatePlacementContext(for: winId)
-            : nil
+        let createPlacementContext = identity.isTracked
+            ? nil
+            : controller.axEventHandler.pendingCreatePlacementContext(for: winId)
         let placementOrigin: WorkspacePlacementOrigin = createPlacementContext == nil
             ? .discovery
             : .liveCreate

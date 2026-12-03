@@ -1,16 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
 
 extension WorldStore {
+    func discardFullSpanViewportRestore(whenChangingFocusTo next: borrowing FocusSessionSnapshot) {
+        guard hasFullSpanViewportRestore else { return }
+        let oldSelection = focus.selectedManagedToken
+        let oldNative = focus.nativeFocusOwner.managedToken
+        let newSelection = next.selectedManagedToken
+        let newNative = next.nativeFocusOwner.managedToken
+        guard let previous = oldSelection ?? oldNative,
+              oldSelection != newSelection || (oldNative == previous && newNative != previous),
+              let workspaceId = windows.workspace(for: previous)
+        else { return }
+        niriEngine?.discardFullSpanViewportRestore(in: workspaceId)
+    }
+
+    func discardFullSpanViewportRestore(in workspaceId: WorkspaceDescriptor.ID) {
+        if hasFullSpanViewportRestore { niriEngine?.discardFullSpanViewportRestore(in: workspaceId) }
+    }
+
+    private var hasFullSpanViewportRestore: Bool {
+        (niriEngine?.fullSpanViewportRestoreCount ?? 0) > 0
+    }
+
     func reconcileNiriMembership(
         for token: WindowToken,
         keeping authoritativeWorkspaceId: WorkspaceDescriptor.ID?,
         monitors: [Monitor]
     ) {
         guard let engine = niriEngine else { return }
+        engine.discardInitialPlacement(for: token, keeping: authoritativeWorkspaceId)
         let authoritativePlacement = authoritativeWorkspaceId.flatMap {
             engine.persistedPlacement(for: token, in: $0)
         }
@@ -98,8 +120,9 @@ extension WorldStore {
                     continue
                 }
             }
+            let isLoneDetached = token == detachedToken && placements.count == 1
             changed = storeNiriPlacement(
-                placement,
+                isLoneDetached ? placement.withoutColumnPosition : placement,
                 detached: token == detachedToken,
                 for: token,
                 monitors: monitors
@@ -175,10 +198,19 @@ extension WorldStore {
         engine: NiriLayoutEngine
     ) {
         guard let node = engine.findNode(for: token, in: workspaceId),
-              var state = viewports[workspaceId],
-              state.selectedNodeId == node.id
+              var state = viewports[workspaceId]
         else { return }
-        state.selectedNodeId = engine.fallbackSelectionOnRemoval(removing: node.id, in: workspaceId)
+        if state.selectedNodeId == node.id {
+            state.selectedNodeId = engine.fallbackSelectionOnRemoval(removing: node.id, in: workspaceId)
+            applyViewportPlan(.set(workspaceId: workspaceId, state: state))
+            return
+        }
+        guard let column = engine.column(of: node),
+              column.windowNodes.count == 1,
+              let removedColumnIndex = engine.columnIndex(of: column, in: workspaceId),
+              removedColumnIndex < state.activeColumnIndex
+        else { return }
+        state.activeColumnIndex -= 1
         applyViewportPlan(.set(workspaceId: workspaceId, state: state))
     }
 
@@ -214,6 +246,17 @@ extension WorldStore {
         return captured
     }
 
+    func captureNiriBatchRestorePlacements(in workspaceIds: Set<WorkspaceDescriptor.ID>, monitors: [Monitor]) {
+        assertInCommit("captureNiriBatchRestorePlacements")
+        guard let niriEngine else { return }
+        for workspaceId in workspaceIds {
+            _ = storeNiriPlacements(
+                niriEngine.persistedPlacements(in: workspaceId), in: workspaceId,
+                detachedToken: nil, monitors: monitors
+            )
+        }
+    }
+
     func refreshProjectionExclusions(
         in workspaceIds: Set<WorkspaceDescriptor.ID>
     ) {
@@ -221,7 +264,7 @@ extension WorldStore {
             let tiledEntries = windows.windows(in: workspaceId).filter { $0.mode == .tiling }
             let authoritativeTokens = Set(tiledEntries.lazy.map(\.token))
             let excludedTokens = Set(tiledEntries.lazy.filter {
-                self.hiddenAppPIDs.contains($0.pid) || $0.observedState.isMinimized
+                self.hiddenAppPIDs.contains($0.pid) || $0.observedState.isNativeSuppressed
             }.map(\.token))
             niriEngine?.setProjectionExclusions(excludedTokens, in: workspaceId)
             dwindleEngine?.setExcludedTokens(

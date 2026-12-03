@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Observation
 
@@ -20,11 +20,26 @@ final class StatusBarSettings {
         didSet { onChange?() }
     }
 
+    var showIcon = StatusBarSettings.defaults.showIcon ?? true {
+        didSet { onChange?() }
+    }
+
+    var showLayout = StatusBarSettings.defaults.showLayout ?? false {
+        didSet { onChange?() }
+    }
+
+    var enabled = StatusBarSettings.defaults.enabled ?? true {
+        didSet { onChange?() }
+    }
+
     func export() -> SettingsExport.StatusBar {
         SettingsExport.StatusBar(
             showWorkspaceName: showWorkspaceName,
             showAppNames: showAppNames,
-            useWorkspaceId: useWorkspaceId
+            useWorkspaceId: useWorkspaceId,
+            showIcon: showIcon,
+            showLayout: showLayout,
+            enabled: enabled
         )
     }
 
@@ -32,5 +47,8 @@ final class StatusBarSettings {
         showWorkspaceName = values.showWorkspaceName
         showAppNames = values.showAppNames
         useWorkspaceId = values.useWorkspaceId
+        showIcon = values.showIcon ?? true
+        showLayout = values.showLayout ?? false
+        enabled = values.enabled ?? true
     }
 }

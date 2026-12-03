@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -25,6 +25,7 @@ extension DwindleLayoutEngine {
         guard state.root.projectedVisibleLeafCount > 0 else { return [:] }
 
         var output: [WindowToken: CGRect] = [:]
+        output.reserveCapacity(state.root.projectedVisibleLeafCount)
         let tilingArea = screen
         let borderSafeFillArea = borderSafeFillScreen ?? fullscreenScreen ?? screen
         let fullscreenArea = fullscreenScreen ?? screen

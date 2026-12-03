@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -57,6 +57,24 @@ final class StopWindowRecoveryTests: XCTestCase {
             target.destination(for: CGRect(x: 2000, y: -100, width: 300, height: 200)),
             CGRect(x: 500, y: 200, width: 300, height: 200)
         )
+    }
+
+    func testNativeWithdrawalRecoversOnlyWindowsOmniWMParked() throws {
+        let fixture = try Fixture()
+        defer { fixture.controller.serviceLifecycleManager.stop() }
+        let parked = fixture.track(0)
+        let offscreen = fixture.track(1)
+        let minimized = fixture.track(2)
+        for token in [parked, minimized] { fixture.hide(token, reason: .workspaceInactive) }
+        for token in [parked, offscreen] { fixture.manager.setWindowNativeWithdrawn(true, token: token) }
+        fixture.manager.setWindowMinimized(true, token: minimized)
+        fixture.controller.layoutRefreshController.fastFrameProvider = { token, _ in
+            token == offscreen ? CGRect(x: 3000, y: -200, width: 300, height: 200)
+                : CGRect(x: 100, y: 100, width: 300, height: 200)
+        }
+
+        let targets = fixture.controller.serviceLifecycleManager.stopWindowTargets()
+        XCTAssertEqual(Set(targets.map(\.token)), [parked, minimized])
     }
 
     func testLatestFloatingOriginWinsOverOldHiddenProportion() throws {

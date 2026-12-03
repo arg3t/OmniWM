@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import CoreGraphics
@@ -24,9 +24,11 @@ enum RuntimeDiagnosticsReport {
                 FullscreenPlaceholderDiagnosticsSnapshot.capture(controller).formatted()
             ),
             section("Interaction Monitor Writes", InteractionMonitorWriteRecorder.shared.dump()),
-            section("Reconcile Snapshot", controller.workspaceManager.reconcileSnapshotDump()),
-            section("Reconcile Trace", controller.workspaceManager.reconcileTraceDump(limit: traceLimit)),
-            section("Invariant Violations", controller.workspaceManager.invariantViolationCountsDump()),
+            section(
+                "Shell Notifications",
+                controller.workspaceBarManager.shellHost?.resources.notifications.diagnosticsSummary ?? "host=unavailable"
+            ),
+            reconcileSections(controller, traceLimit: traceLimit),
             section("AX Frame State", controller.axManager.frameStateDump()),
             section("Observed Sizing", observedSizingSection(controller)),
             section("macOS App Visibility State", appVisibilitySection(controller)),
@@ -148,6 +150,8 @@ enum RuntimeDiagnosticsReport {
             + " workspaceVisible=\(window.workspaceVisible)"
             + " mode=\(window.mode)"
             + " hidden=\(hidden)"
+            + " minimized=\(window.isMinimized)"
+            + " nativeWithdrawn=\(window.isNativeWithdrawn)"
             + " layout=\(window.layoutReason)"
             + " nativeFullscreen=\(nativeFullscreen)"
             + " token=\(window.token.pid):\(window.token.windowId)"
@@ -187,7 +191,7 @@ enum RuntimeDiagnosticsReport {
         for entry in controller.workspaceManager.allEntries() {
             guard let hiddenState = controller.workspaceManager.hiddenState(for: entry.token) else { continue }
             let placement = switch hiddenState.reason {
-            case let .layoutTransient(side): "side=\(side)"
+            case let .layoutTransient(side): "layoutEdge=\(AxisHideEdge(encodedHideSide: side))"
             case .workspaceInactive: "inactive"
             case .scratchpad: "scratchpad"
             }
@@ -212,6 +216,25 @@ enum RuntimeDiagnosticsReport {
         let pending = controller.axManager.pendingParkWindowIds.sorted()
         lines.append("pendingParks=\(pending.isEmpty ? "none" : pending.map(String.init).joined(separator: ","))")
         return lines.joined(separator: "\n")
+    }
+
+    private static func reconcileSections(_ controller: WMController, traceLimit: Int) -> String {
+        let manager = controller.workspaceManager
+        let snapshot = manager.reconcileSnapshot()
+        return [
+            section("Reconcile Snapshot", ReconcileDebugDump.snapshot(snapshot)),
+            section("Reconcile Trace", manager.reconcileTraceDump(limit: traceLimit)),
+            section("Invariant Violations", manager.invariantViolationCountsDump()),
+            section(
+                "Invariant Check",
+                ReconcileDebugDump.invariantCheck(
+                    snapshot,
+                    validatesEveryScope: manager.validatesEveryScope,
+                    requested: manager.scopeValidationRequested
+                )
+            )
+        ]
+        .joined(separator: "\n\n")
     }
 
     private static func section(_ title: String, _ body: String) -> String {
@@ -259,12 +282,12 @@ enum RuntimeDiagnosticsReport {
     private static func settingsSection(_ controller: WMController) -> String {
         let body: String
         do {
-            let encoded = try SettingsTOMLCodec.encode(controller.settings.toExport())
+            let encoded = try SettingsLuauDocument.initialSource(controller.settings.toExport())
             body = String(bytes: encoded, encoding: .utf8) ?? ""
         } catch {
             body = "settings encode failed: \(error.localizedDescription)"
         }
-        return section("Settings (TOML)", body)
+        return section("Settings (Luau)", body)
     }
 
     private static func format(_ rect: CGRect) -> String {

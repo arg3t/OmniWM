@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import CoreGraphics
@@ -447,7 +447,7 @@ final class NiriDirectionalOrientationTests: XCTestCase {
         )
     }
 
-    func testMoveLeftTOMLBindingRoundTripsAndExecutes() throws {
+    func testMoveLeftLuauBindingRoundTripsAndExecutes() throws {
         let customTrigger = try XCTUnwrap(
             HotkeyTrigger.fromHumanReadable("Control+Option+M")
         )
@@ -461,8 +461,8 @@ final class NiriDirectionalOrientationTests: XCTestCase {
                 )
                 : binding
         }
-        let data = try SettingsTOMLCodec.encode(export)
-        let decoded = try SettingsTOMLCodec.decode(data)
+        let data = try SettingsLuauDocument.initialSource(export)
+        let decoded = try SettingsLuauFixture.decode(data)
         let binding = try XCTUnwrap(
             decoded.hotkeyBindings.first { $0.id == "move.left" }
         )
@@ -502,6 +502,27 @@ extension NiriDirectionalOrientationTests {
         execute(.move(.right), on: fixture.controller)
         rendered = frames(for: fixture)
         try assertOrder(fixture.secondToken, fixture.firstToken, in: rendered, by: \.midX)
+    }
+
+    func testAMoveAcrossTheMonitorEdgeIsUndoneFromTheOtherMonitorsWorkspace() throws {
+        let fixture = try makeMixedMonitorFixture()
+        XCTAssertEqual(CommandHandler.layoutChangeCoverage(of: .move(.right)), .ownWorkspace)
+        execute(.move(.right), on: fixture.controller)
+        XCTAssertEqual(
+            fixture.controller.workspaceManager.workspace(for: fixture.token),
+            fixture.targetWorkspaceId
+        )
+
+        XCTAssertTrue(
+            fixture.controller.niriLayoutHandler.stepLayoutHistory(.undo, in: fixture.targetWorkspaceId)
+        )
+
+        XCTAssertEqual(
+            fixture.controller.workspaceManager.workspace(for: fixture.token),
+            fixture.sourceWorkspaceId
+        )
+        XCTAssertNotNil(fixture.engine.findNode(for: fixture.token, in: fixture.sourceWorkspaceId))
+        XCTAssertNil(fixture.engine.findNode(for: fixture.token, in: fixture.targetWorkspaceId))
     }
 
     func testVerticalRightEdgeMoveCrossesToRightHorizontalMonitor() throws {
@@ -802,7 +823,7 @@ extension NiriDirectionalOrientationTests {
 
         let workingFrame = controller.insetWorkingFrame(for: sourceMonitor)
         let gap = controller.innerGap(for: sourceMonitor)
-        _ = engine.calculateCombinedLayoutWithVisibility(
+        _ = engine.calculateCombinedLayoutUsingPools(
             in: workspaceId,
             monitor: sourceMonitor,
             gaps: LayoutGaps(
@@ -856,7 +877,7 @@ extension NiriDirectionalOrientationTests {
 
         for offset in sampleOffsets {
             let sampleTime = startTime + offset
-            let layout = fixture.engine.calculateCombinedLayoutWithVisibility(
+            let layout = fixture.engine.calculateCombinedLayoutUsingPools(
                 in: fixture.workspaceId,
                 monitor: fixture.sourceMonitor,
                 gaps: gaps,

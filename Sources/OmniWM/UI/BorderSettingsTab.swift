@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import SwiftUI
 
@@ -11,12 +11,15 @@ struct BorderSettingsTab: View {
         Form {
             Section("Window Borders") {
                 Toggle("Enable Borders", isOn: Bindable(settings.borders).enabled)
+                    .id("Enable Borders")
+                    .settingsField(.bordersEnabled)
                     .onChange(of: settings.borders.enabled) { _, _ in
                         controller.borderSettingsChanged()
                     }
 
                 if settings.borders.enabled {
                     SettingsSliderRow(
+                        field: .init(.bordersWidth),
                         label: String(localized: "Border Width"),
                         value: Bindable(settings.borders).width,
                         range: 1 ... 12,
@@ -26,44 +29,61 @@ struct BorderSettingsTab: View {
                         ),
                         valueWidth: 56
                     )
+                    .id("Border Width")
                     .onChange(of: settings.borders.width) { _, _ in
                         controller.borderSettingsChanged()
                     }
 
                     ColorPicker("Border Color", selection: colorBinding, supportsOpacity: true)
+                        .id("Border Color")
+                        .settingsField(.bordersColor)
                     BorderColorOverrideRow(
                         title: String(localized: "Dark Mode Border Color"),
                         color: darkColorBinding,
                         initialColor: settings.borders.color,
                         inheritance: String(localized: "Inherits Border Color")
                     )
+                    .settingsField(.bordersDarkColor)
 
                     Toggle("Gradient Border", isOn: gradientEnabledBinding)
+                        .id("Gradient Border")
+                        .settingsField(.bordersGradientEnabled)
                     if settings.borders.gradient?.enabled == true {
                         Picker("Gradient Direction", selection: gradientDirectionBinding) {
                             ForEach(BorderGradientDirection.allCases, id: \.self) { direction in
                                 Text(direction.label).tag(direction)
                             }
                         }
+                        .id("Gradient Direction")
+                        .settingsField(.bordersGradientDirection)
                         ColorPicker("Gradient Start", selection: gradientStartBinding, supportsOpacity: true)
+                            .id("Gradient Start")
+                            .settingsField(.bordersGradientStart)
                         ColorPicker("Gradient End", selection: gradientEndBinding, supportsOpacity: true)
+                            .id("Gradient End")
+                            .settingsField(.bordersGradientEnd)
                         BorderColorOverrideRow(
                             title: String(localized: "Dark Mode Gradient Start"),
                             color: gradientDarkColorBinding(\.start),
                             initialColor: settings.borders.gradient?.start ?? BorderGradient.default.start,
                             inheritance: String(localized: "Inherits Gradient Start")
                         )
+                        .settingsField(.bordersGradientDarkStart)
                         BorderColorOverrideRow(
                             title: String(localized: "Dark Mode Gradient End"),
                             color: gradientDarkColorBinding(\.end),
                             initialColor: settings.borders.gradient?.end ?? BorderGradient.default.end,
                             inheritance: String(localized: "Inherits Gradient End")
                         )
+                        .settingsField(.bordersGradientDarkEnd)
                     }
 
                     Toggle("Glow", isOn: glowEnabledBinding)
+                        .id("Glow")
+                        .settingsField(.bordersGlowEnabled)
                     if settings.borders.glow?.enabled == true {
                         SettingsSliderRow(
+                            field: .init(.bordersGlowRadius),
                             label: String(localized: "Glow Radius"),
                             value: glowRadiusBinding,
                             range: 0 ... 32,
@@ -73,7 +93,9 @@ struct BorderSettingsTab: View {
                             ),
                             valueWidth: 56
                         )
+                        .id("Glow Radius")
                         SettingsSliderRow(
+                            field: .init(.bordersGlowOpacity),
                             label: String(localized: "Glow Opacity"),
                             value: glowOpacityBinding,
                             range: 0 ... 1,
@@ -82,12 +104,14 @@ struct BorderSettingsTab: View {
                                 .formatted(.percent.precision(.fractionLength(0))),
                             valueWidth: 56
                         )
+                        .id("Glow Opacity")
                         BorderColorOverrideRow(
                             title: String(localized: "Glow Color"),
                             color: glowColorBinding(\.color),
                             initialColor: settings.borders.color,
                             inheritance: glowInheritance(isDark: false)
                         )
+                        .settingsField(.bordersGlowColor)
                         BorderColorOverrideRow(
                             title: String(localized: "Dark Mode Glow Color"),
                             color: glowColorBinding(\.darkColor),
@@ -95,9 +119,11 @@ struct BorderSettingsTab: View {
                                 ?? settings.borders.darkColor ?? settings.borders.color,
                             inheritance: glowInheritance(isDark: true)
                         )
+                        .settingsField(.bordersGlowDarkColor)
                     }
                 }
             }
+            .id("Window Borders")
 
             Section("About") {
                 Text("Borders are displayed around the currently focused window.")
@@ -114,6 +140,7 @@ struct BorderSettingsTab: View {
                 .font(.footnote)
                 .foregroundColor(.secondary)
             }
+            .id("About")
         }
         .formStyle(.grouped)
     }
@@ -298,11 +325,13 @@ private struct BorderColorOverrideRow: View {
                 ColorPicker(title, selection: colorBinding, supportsOpacity: true)
                     .labelsHidden()
                 Button("Reset") { color = nil }
+                    .id("Reset")
                     .accessibilityLabel("Reset \(title)")
             } else {
                 Text(inheritance)
                     .foregroundStyle(.secondary)
                 Button("Customize") { color = initialColor }
+                    .id("Customize")
                     .accessibilityLabel("Customize \(title)")
             }
         }

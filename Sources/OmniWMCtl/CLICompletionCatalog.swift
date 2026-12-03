@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 enum CLICompletionCatalog {
@@ -28,6 +29,7 @@ enum CLICompletionCatalog {
             "capture",
             "workspace",
             "window",
+            "shell",
             "subscribe",
             "watch"
         ]
@@ -70,7 +72,7 @@ enum CLICompletionCatalog {
     }
 
     static var workspaceMoveDirections: [String] {
-        literalValues(for: .direction) ?? []
+        IPCDirection.allCases.map(\.rawValue)
     }
 
     static var workspaceMoveOptionalFlags: [String] {
@@ -80,7 +82,27 @@ enum CLICompletionCatalog {
     }
 
     static var windowActionNames: [String] {
-        IPCAutomationManifest.windowActionDescriptors.map(\.name.rawValue)
+        sortedUnique(IPCAutomationManifest.windowActionDescriptors.map(\.name.rawValue) + ["mark", "gather"])
+    }
+
+    static var windowGatherReachFlag: String {
+        CLIParser.windowGatherReachFlag
+    }
+
+    static var windowGatherReaches: [String] {
+        IPCWindowGatherReach.allCases.map(\.rawValue)
+    }
+
+    static var windowMarkActionNames: [String] {
+        IPCAutomationManifest.windowMarkActionDescriptors.map(\.name.rawValue)
+    }
+
+    static var windowMarkListFlags: [String] {
+        ["--json"]
+    }
+
+    static var shellActionNames: [String] {
+        IPCAutomationManifest.shellActionDescriptors.map(\.name.rawValue)
     }
 
     static var commandFirstWords: [String] {
@@ -94,7 +116,7 @@ enum CLICompletionCatalog {
             guard let first = descriptor.commandWords.first else { continue }
             if descriptor.commandWords.count > 1 {
                 map[first, default: []].insert(descriptor.commandWords[1])
-            } else if let literals = literalValues(for: descriptor.arguments.first?.kind) {
+            } else if let literals = descriptor.arguments.first?.kind.literalValues {
                 map[first, default: []].formUnion(literals)
             }
         }
@@ -110,7 +132,7 @@ enum CLICompletionCatalog {
         var map: [String: Set<String>] = [:]
         for descriptor in IPCAutomationManifest.commandDescriptors where descriptor.commandWords.count == 1 {
             guard descriptor.arguments.count > 1,
-                  let literals = literalValues(for: descriptor.arguments[1].kind),
+                  let literals = descriptor.arguments[1].kind.literalValues,
                   let first = descriptor.commandWords.first
             else {
                 continue
@@ -133,7 +155,7 @@ enum CLICompletionCatalog {
             where descriptor.commandWords.count == commandWordCount
         {
             guard descriptor.arguments.count > argumentIndex,
-                  let literals = literalValues(for: descriptor.arguments[argumentIndex].kind)
+                  let literals = descriptor.arguments[argumentIndex].kind.literalValues
             else {
                 continue
             }
@@ -145,7 +167,9 @@ enum CLICompletionCatalog {
     static var queryFlagsByName: [String: [String]] {
         var map: [String: [String]] = [:]
         for descriptor in IPCAutomationManifest.queryDescriptors {
-            let flags = sortedUnique(selectorFlags(for: descriptor) + (descriptor.fields.isEmpty ? [] : ["--fields"]))
+            let fieldFlags = descriptor.fields.isEmpty ? [] : ["--fields"]
+            let sortFlags = descriptor.name == .windows ? ["--sort"] : []
+            let flags = sortedUnique(selectorFlags(for: descriptor) + fieldFlags + sortFlags)
             map[descriptor.name.rawValue] = flags
         }
         return map
@@ -163,11 +187,15 @@ enum CLICompletionCatalog {
         let selectors = IPCQuerySelectorName.allCases.filter(\.expectsValue).map(\.flag)
         let ruleOptions = IPCAutomationManifest.ruleActionDescriptors.flatMap(\.options)
             .filter { $0.valuePlaceholder != nil }.map(\.flag)
-        return sortedUnique(["--format", "--fields"] + selectors + ruleOptions)
+        return sortedUnique(["--format", "--fields", "--sort", windowGatherReachFlag] + selectors + ruleOptions)
     }
 
     static var flagValuesByName: [String: [String]] {
-        var values = ["--format": CLIOutputFormat.allCases.map(\.rawValue)]
+        var values = [
+            "--format": CLIOutputFormat.allCases.map(\.rawValue),
+            "--sort": IPCQuerySort.allCases.map(\.rawValue),
+            windowGatherReachFlag: windowGatherReaches
+        ]
         for option in IPCAutomationManifest.ruleDefinitionOptionDescriptors {
             guard let placeholder = option.valuePlaceholder, placeholder.contains("|") else { continue }
             values[option.flag] = placeholder.dropFirst().dropLast().split(separator: "|").map(String.init)
@@ -177,27 +205,6 @@ enum CLICompletionCatalog {
 
     private static func selectorFlags(for descriptor: IPCQueryDescriptor) -> [String] {
         descriptor.selectors.map(\.name.flag)
-    }
-
-    private static func literalValues(for kind: IPCCommandArgumentKind?) -> [String]? {
-        guard let kind else { return nil }
-        switch kind {
-        case .direction:
-            return ["left", "right", "up", "down"]
-        case .layout:
-            return ["default", "niri", "dwindle"]
-        case .resizeAxis:
-            return ["horizontal", "vertical"]
-        case .resizeOperation:
-            return ["grow", "shrink"]
-        case .scratchpadIndex:
-            return IPCScratchpadSlots.range.map(String.init)
-        case .workspaceNumber,
-             .columnIndex,
-             .windowIndex,
-             .sizeChange:
-            return nil
-        }
     }
 
     private static func pathKey(_ words: [String]) -> String {

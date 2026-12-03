@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 @testable import OmniWM
@@ -176,24 +176,6 @@ final class WindowServerSubscriptionTests: XCTestCase {
         XCTAssertEqual(submissions.count, 3)
     }
 
-    func testRejectedDuplicatePreparationReleasesOnlyItsOwnRetain() {
-        let controller = WindowAdmissionTestSupport.controller(prefix: "WindowServerSubscriptionTests")
-        let handler = controller.axEventHandler
-        handler.windowSubscriptionProvider = { _ in true }
-
-        handler.retainPreparedWindowSubscription(810_260)
-        handler.retainPreparedWindowSubscription(810_260)
-        handler.releasePreparedWindowSubscription(810_260)
-
-        XCTAssertEqual(handler.preparedWindowSubscriptionRetainCounts[810_260], 1)
-        XCTAssertEqual(handler.desiredWindowSubscriptionIds(), [810_260])
-
-        handler.releasePreparedWindowSubscription(810_260)
-
-        XCTAssertNil(handler.preparedWindowSubscriptionRetainCounts[810_260])
-        XCTAssertTrue(handler.desiredWindowSubscriptionIds().isEmpty)
-    }
-
     func testRetirementReplacesTheCompleteSetWithoutTheRemovedWindow() throws {
         let controller = WindowAdmissionTestSupport.controller(prefix: "WindowServerSubscriptionTests")
         let workspaceId = try XCTUnwrap(
@@ -268,7 +250,6 @@ final class WindowServerSubscriptionTests: XCTestCase {
             )
         }
 
-        XCTAssertNil(handler.resolveTrackedToken(UInt32(tracked.windowId)))
         let mismatchedIdentity = handler.resolveWindowServerIdentity(UInt32(tracked.windowId))
         XCTAssertNil(
             handler.resolveTrackedTokenForDestruction(
@@ -280,7 +261,6 @@ final class WindowServerSubscriptionTests: XCTestCase {
 
         handler.windowInfoProvider = { _ in nil }
         let unavailableIdentity = handler.resolveWindowServerIdentity(UInt32(tracked.windowId))
-        XCTAssertNil(handler.resolveTrackedToken(UInt32(tracked.windowId)))
         XCTAssertEqual(
             handler.resolveTrackedTokenForDestruction(
                 UInt32(tracked.windowId),
@@ -348,7 +328,10 @@ final class WindowServerSubscriptionTests: XCTestCase {
             )
         }
 
-        controller.axEventHandler.handleCGSEvent(.orderChanged(windowId: UInt32(tracked.windowId)))
+        controller.axEventHandler.applyWindowOrderChanged(
+            windowId: UInt32(tracked.windowId),
+            windowInfo: controller.axEventHandler.resolveWindowInfo(UInt32(tracked.windowId))
+        )
 
         XCTAssertNil(controller.surfaceReconciler.pendingReconcileScope)
         XCTAssertFalse(controller.surfaceReconciler.forceOrderingOnNextReconcile)
@@ -362,7 +345,10 @@ final class WindowServerSubscriptionTests: XCTestCase {
             )
         }
 
-        controller.axEventHandler.handleCGSEvent(.orderChanged(windowId: UInt32(tracked.windowId)))
+        controller.axEventHandler.applyWindowOrderChanged(
+            windowId: UInt32(tracked.windowId),
+            windowInfo: controller.axEventHandler.resolveWindowInfo(UInt32(tracked.windowId))
+        )
 
         XCTAssertEqual(controller.surfaceReconciler.pendingReconcileScope, .borderOnly)
         XCTAssertTrue(controller.surfaceReconciler.forceOrderingOnNextReconcile)

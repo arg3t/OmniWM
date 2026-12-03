@@ -1,65 +1,40 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 
 extension MouseEventHandler {
-    func beginNiriMove(
-        window tiledWindow: NiriWindow,
-        engine: NiriLayoutEngine,
-        wsId: WorkspaceDescriptor.ID,
-        at location: CGPoint,
-        isInsertMode: Bool = false,
-        source: MouseInputState.InteractionSource
+    func beginNiriGestureMove(
+        window: NiriWindow, engine: NiriLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint
     ) -> Bool {
-        guard let controller, let monitor = controller.workspaceManager.monitor(for: wsId) else { return false }
-        let geometry = controller.niriInteractionGeometry(for: monitor)
-        let orientation = resolvedNiriOrientation(
-            engine: engine,
-            workspaceId: wsId,
-            monitor: monitor
-        )
-
-        var moveStarted = false
-        controller.workspaceManager.withNiriViewportState(for: wsId) { vstate in
-            if engine.interactiveMoveBegin(
-                windowId: tiledWindow.id,
-                windowToken: tiledWindow.token,
-                startLocation: location,
-                isInsertMode: isInsertMode,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: controller.motionPolicy.snapshot(),
-                    workingFrame: geometry.workingFrame,
-                    gaps: geometry.innerGap,
-                    orientation: orientation
-                ),
-                state: &vstate
-            ) {
-                moveStarted = true
+        guard let controller, liveDragSession == nil, let context = liveColumnContext(for: wsId)
+        else { return false }
+        finishPendingLiveStackDrop()
+        guard let frame = window.renderedFrame ?? window.frame else { return false }
+        let start = controller.niriLayoutHandler.layoutChangeStart(in: wsId)
+        let began = controller.workspaceManager.withNiriViewportState(
+            for: wsId, committingIf: { $0 },
+            { viewport in
+                engine.liveColumnMoveBegin(
+                    windowId: window.id, windowToken: window.token, canCarry: true, context: context, state: &viewport
+                )
             }
-        }
-        guard moveStarted else { return false }
+        )
+        guard began else { return false }
 
         state.isMoving = true
         state.moveLayout = .niri
-        state.activeInteractionSource = source
-        state.capturedInteractionButton = source.mouseButton
+        state.activeInteractionSource = .trackpadGesture
+        startCarryingNiriWindow(
+            .init(token: window.token, anchorLocation: location, startFrame: frame), in: context, layoutStart: start,
+            referenceOffset: context.primaryStart(of: frame) + context.primarySpan(of: frame) / 2
+                - context.primaryCoordinate(of: location)
+        )
+        engine.liveColumnMove?.floatingFrame = frame
+        livePointer.location = location
+        recordLivePointerSample(location)
         NSCursor.closedHand.set()
-
-        if let entry = controller.workspaceManager.entry(for: tiledWindow.token),
-           let frame = AXWindowService.framePreferFast(entry.axRef)
-        {
-            if state.dragGhostController == nil {
-                state.dragGhostController = DragGhostController()
-            }
-            state.dragGhostController?.beginDrag(
-                windowId: entry.windowId,
-                originalFrame: frame,
-                cursorLocation: location
-            )
-        }
         return true
     }
 
@@ -72,16 +47,18 @@ extension MouseEventHandler {
     ) -> Bool {
         guard let controller,
               let monitor = controller.workspaceManager.monitor(for: wsId),
-              let frame = tiledWindow.renderedFrame ?? tiledWindow.frame
+              let frame = tiledWindow.renderedFrame ?? tiledWindow.frame,
+              engine.interactiveResizeTarget(windowId: tiledWindow.id, in: wsId) != nil
         else { return false }
 
         let edges = resizeEdges(for: location, in: frame)
-        let currentViewOffset = controller.workspaceManager.niriViewportState(for: wsId).viewOffset
         let orientation = resolvedNiriOrientation(
             engine: engine,
             workspaceId: wsId,
             monitor: monitor
         )
+        controller.niriLayoutHandler.cancelActiveAnimations(for: wsId)
+        let currentViewOffset = controller.workspaceManager.niriViewportState(for: wsId).viewOffset
         guard engine.interactiveResizeBegin(
             windowId: tiledWindow.id,
             edges: edges,
@@ -94,35 +71,29 @@ extension MouseEventHandler {
         state.isResizing = true
         state.resizeLayout = .niri
         state.activeInteractionSource = source
-        state.capturedInteractionButton = source.mouseButton
+        tapInputs.capturedInteractionButton = source.mouseButton
         state.currentHoveredEdges = edges
-        controller.niriLayoutHandler.cancelActiveAnimations(for: wsId)
         edges.cursor.set()
+
         return true
     }
 
-    func beginDwindleMove(
-        token: WindowToken,
-        engine: DwindleLayoutEngine,
-        wsId: WorkspaceDescriptor.ID,
-        at location: CGPoint,
-        source: MouseInputState.InteractionSource
+    func beginDwindleGestureMove(
+        token: WindowToken, engine: DwindleLayoutEngine, wsId: WorkspaceDescriptor.ID, at location: CGPoint
     ) -> Bool {
-        guard let controller else { return false }
-        let now = controller.animationClock.now()
-        guard let frame = engine.presentedFrame(for: token, in: wsId, at: now),
-              engine.interactiveMoveBegin(token: token, startLocation: location, in: wsId)
+        guard let controller,
+              let frame = engine.presentedFrame(for: token, in: wsId, at: controller.animationClock.now())
         else { return false }
+        finishPendingLiveStackDrop()
+        let began = controller.workspaceManager.withEngineMutationScope(in: wsId, source: .mouse) {
+            engine.liveMoveBegin(token: token, startLocation: location, startFrame: frame, in: wsId)
+        }
+        guard began else { return false }
 
         state.isMoving = true
         state.moveLayout = .dwindle
-        state.activeInteractionSource = source
-        state.capturedInteractionButton = source.mouseButton
+        state.activeInteractionSource = .trackpadGesture
         NSCursor.closedHand.set()
-        if state.dragGhostController == nil {
-            state.dragGhostController = DragGhostController()
-        }
-        state.dragGhostController?.beginDrag(windowId: token.windowId, originalFrame: frame, cursorLocation: location)
         return true
     }
 
@@ -143,14 +114,14 @@ extension MouseEventHandler {
         controller.dwindleLayoutHandler.refreshEngineConstraints(workspaceId: wsId, monitor: monitor)
         let innerGap = controller.resolvedDwindleSettings(for: monitor).innerGap
         guard engine.interactiveResizeBegin(
-            token: token,
-            edges: resizeEdges(for: location, in: frame),
-            startLocation: location,
-            in: wsId,
-            innerGap: innerGap,
-            edgePolicy: edgePolicy
-        ),
-            let edges = engine.interactiveResize?.edges
+                  token: token,
+                  edges: resizeEdges(for: location, in: frame),
+                  startLocation: location,
+                  in: wsId,
+                  innerGap: innerGap,
+                  edgePolicy: edgePolicy
+              ),
+              let edges = engine.interactiveResize?.edges
         else {
             return false
         }
@@ -159,10 +130,11 @@ extension MouseEventHandler {
         engine.cancelAnimations(in: wsId)
         state.isResizing = true
         state.activeInteractionSource = source
-        state.capturedInteractionButton = source.mouseButton
+        tapInputs.capturedInteractionButton = source.mouseButton
         state.currentHoveredEdges = edges
         state.resizeLayout = .dwindle
         edges.cursor.set()
+
         return true
     }
 }

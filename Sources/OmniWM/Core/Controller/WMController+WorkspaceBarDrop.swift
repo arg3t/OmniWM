@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -34,6 +34,8 @@ extension WMController {
 
     @discardableResult
     func commitWorkspaceBarDrop(_ action: WorkspaceBarDropAction, source: WorkspaceBarDragSource) -> Bool {
+        let layoutStart = niriLayoutHandler.layoutChangeStartCoveringEveryNiriWorkspace(in: source.workspaceId)
+        defer { niriLayoutHandler.recordLayoutChange(since: layoutStart) }
         switch action {
         case let .moveToWorkspace(workspaceId):
             return workspaceNavigationHandler.moveWindowsFromBar(source.tokens, toWorkspaceId: workspaceId)

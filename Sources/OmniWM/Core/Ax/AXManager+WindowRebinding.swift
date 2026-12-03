@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -153,7 +153,7 @@ extension AXManager {
             reason: "rekey"
         )
         prepareFrameContextsForRebind(from: oldWindowId, to: newWindowId, acknowledgement: acknowledgement)
-        AppAXContextRegistry.rekeyMinimizedWindow(from: oldWindow.token, to: newWindow.token)
+        AppAXContextRegistry.rekeyNativeSuppressedWindow(from: oldWindow.token, to: newWindow.token)
         let isIncarnationReplacement = oldWindow.token.pid != newWindow.token.pid
             || oldWindowId == newWindowId
         let deliveries = resetFrameApplicationStateForRebind(

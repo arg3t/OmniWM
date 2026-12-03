@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -10,6 +10,7 @@ extension DwindleLayoutHandler {
         guard let controller, let engine = controller.dwindleEngine else { return [] }
 
         var infos: [TabRailInfo] = []
+        let draggedToken = engine.liveTabMoveToken
         for monitor in controller.workspaceManager.monitors {
             guard let workspace = controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id),
                   controller.workspaceManager.activeLayoutKind(for: workspace.id) == .dwindle
@@ -35,7 +36,7 @@ extension DwindleLayoutHandler {
                 let frame = presentedFrame ?? snapshot.tileFrame ?? .zero
                 let visibleFrame = presentedFrame?.intersection(monitor.visibleFrame) ?? .null
 
-                let tabs = tabInfos(for: snapshot, controller: controller)
+                let tabs = tabInfos(for: snapshot, draggedToken: draggedToken, controller: controller)
 
                 infos.append(
                     TabRailInfo(
@@ -55,31 +56,40 @@ extension DwindleLayoutHandler {
         return infos
     }
 
-    private func tabInfos(for snapshot: DwindleTileSnapshot, controller: WMController) -> [TabRailTabInfo] {
+    private func tabInfos(
+        for snapshot: DwindleTileSnapshot,
+        draggedToken: WindowToken?,
+        controller: WMController
+    ) -> [TabRailTabInfo] {
         var tabs: [TabRailTabInfo] = []
         tabs.reserveCapacity(snapshot.members.count)
         for (index, member) in snapshot.members.enumerated() {
-            let entry = controller.workspaceManager.entry(for: member.token)
-            let appName: String?
-            if let entry, controller.appInfoCache.hasCachedInfo(for: entry.pid) {
-                appName = controller.appInfoCache.name(for: entry.pid)
-            } else {
-                appName = nil
+            if member.token == draggedToken {
+                tabs.append(TabRailTabInfo(
+                    visualIndex: index, token: nil, windowId: nil, appName: nil, title: nil,
+                    isActive: index == snapshot.activeIndex
+                ))
+                continue
             }
-            let title = entry?.managedReplacementMetadata?.title
-                ?? entry.flatMap { entry in
-                    UInt32(exactly: entry.windowId).flatMap {
+            let entry = controller.workspaceManager.entry(for: member.token)
+            let presentation = entry.map { entry in
+                controller.appInfoCache.presentation(
+                    for: entry,
+                    title: entry.managedReplacementMetadata?.title ?? UInt32(exactly: entry.windowId).flatMap {
                         AXWindowService.titlePreferFast(windowId: $0)
-                    }
-                }
+                    },
+                    cachedProcessOnly: true
+                )
+            }
             tabs.append(
                 TabRailTabInfo(
                     visualIndex: index,
                     token: member.token,
                     windowId: entry?.windowId,
-                    appName: appName,
-                    title: title,
-                    isActive: index == snapshot.activeIndex
+                    appName: presentation?.name,
+                    title: presentation?.title,
+                    isActive: index == snapshot.activeIndex,
+                    icon: presentation?.icon
                 )
             )
         }

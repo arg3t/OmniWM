@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -60,6 +60,7 @@ extension LayoutRefreshController {
         _ window: FullRescanEvaluatedWindow,
         trackedMode: TrackedWindowMode,
         assignment: FullRescanAdmissionAssignment,
+        initialPlacement: WorkspacePlacementResolution?,
         context: FullRescanMutationContext
     ) -> FullRescanAdmission {
         let controller = context.controller
@@ -68,17 +69,33 @@ extension LayoutRefreshController {
             .flatMap { controller.workspaceManager.entry(for: $0.token) }
             ?? existingEntry
         let admittedMode = refreshedEntry?.mode ?? trackedMode
-        let managedReplacementMetadata = fullRescanReplacementMetadata(
+        let metadata = fullRescanReplacementMetadata(
             window,
             refreshedEntry: refreshedEntry,
             assignment: assignment,
             admittedMode: admittedMode
         )
+        var resolvedMonitorId: Monitor.ID?
+        let placement = if let initialPlacement, refreshedEntry == nil,
+                           initialPlacement.workspaceId == assignment.workspaceId,
+                           let createContext = window.decision.createPlacementContext,
+                           !window.decision.appFullscreen, window.candidate.minimizedAttribute != true,
+                           window.candidate.windowServerInfo?.isOrderedIn != false
+        {
+            controller.initialPlacement(
+                for: window.identity.token, metadata: metadata,
+                context: InitialPlacementContext(initialPlacement.rung, captured: createContext),
+                resolvedMonitorId: &resolvedMonitorId
+            )
+        } else {
+            Optional<InitialWindowPlacement>.none
+        }
         return FullRescanAdmission(
             assignment: assignment,
             refreshedEntry: refreshedEntry,
             admittedMode: admittedMode,
-            managedReplacementMetadata: managedReplacementMetadata
+            managedReplacementMetadata: metadata,
+            initialPlacement: placement, resolvedMonitorId: resolvedMonitorId
         )
     }
 
@@ -154,7 +171,7 @@ extension LayoutRefreshController {
             return refreshedEntry.token
         } else {
             if isMinimized {
-                controller.axManager.setWindowMinimized(true, token: window.identity.token)
+                controller.axManager.setWindowNativeSuppressed(true, token: window.identity.token)
             }
             return controller.workspaceManager.addWindow(
                 ax,
@@ -164,9 +181,11 @@ extension LayoutRefreshController {
                 mode: admittedMode,
                 ruleEffects: ruleEffects,
                 admissionHints: admissionHints,
-                allowsNativeFocusAdoption: !appFullscreen && !isMinimized,
+                allowsNativeFocusAdoption: !appFullscreen && !isMinimized
+                    && window.candidate.windowServerInfo?.isOrderedIn != false,
                 isMinimized: isMinimized,
-                managedReplacementMetadata: managedReplacementMetadata
+                managedReplacementMetadata: managedReplacementMetadata,
+                initialPlacement: admission.initialPlacement, resolvedMonitorId: admission.resolvedMonitorId
             )
         }
     }

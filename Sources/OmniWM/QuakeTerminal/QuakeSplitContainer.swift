@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Cocoa
 
@@ -28,17 +28,16 @@ final class QuakeSplitContainer: NSView {
         addSubview(initialView)
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
+        nil
     }
 
     func allSurfaceViews() -> [GhosttySurfaceView] {
         root.allSurfaceViews()
     }
 
-    func split(view: GhosttySurfaceView, direction: SplitDirection, newView: GhosttySurfaceView) {
-        root = root.inserting(at: view, direction: direction, newView: newView)
+    func split(view: GhosttySurfaceView, direction: SplitDirection, newView: GhosttySurfaceView, before: Bool) {
+        root = root.inserting(at: view, direction: direction, newView: newView, before: before)
         addSubview(newView)
         focusedView = newView
         relayout(rebuildDividers: true)
@@ -67,13 +66,6 @@ final class QuakeSplitContainer: NSView {
         focusedView = view
         window?.makeFirstResponder(view)
         onFocusChanged?(view)
-    }
-
-    func navigate(direction: NavigationDirection) {
-        guard let focused = focusedView else { return }
-        if let neighbor = root.findNeighbor(of: focused, direction: direction, in: bounds) {
-            focus(view: neighbor)
-        }
     }
 
     func equalize() {
@@ -195,12 +187,12 @@ private final class SplitDividerView: NSView {
         layer = CALayer()
         layer?.backgroundColor = NSColor.clear.cgColor
         visibleDividerLayer.backgroundColor = NSColor(white: 0.3, alpha: 1).cgColor
+        visibleDividerLayer.actions = ["bounds": NSNull(), "position": NSNull()]
         layer?.addSublayer(visibleDividerLayer)
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
+        nil
     }
 
     func update(with info: SplitNode.DividerInfo) {

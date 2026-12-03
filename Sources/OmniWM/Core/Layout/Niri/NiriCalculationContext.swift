@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -10,6 +10,8 @@ struct NiriCalculationContext {
     let primaryGap: CGFloat
     let secondaryGap: CGFloat
     let time: TimeInterval
+    let edgePictures: NiriEdgePictureState
+    let recordsPresentationGeometry: Bool
     let frames: NiriLayoutFrames
     let hiddenPlacementMonitor: HiddenPlacementMonitorContext?
     let hiddenPlacementMonitors: [HiddenPlacementMonitorContext]
@@ -22,8 +24,12 @@ struct NiriCalculationContext {
         geometry: NiriLayoutGeometry,
         time: TimeInterval,
         hiddenPlacementMonitor: HiddenPlacementMonitorContext?,
-        hiddenPlacementMonitors: [HiddenPlacementMonitorContext]
+        hiddenPlacementMonitors: [HiddenPlacementMonitorContext],
+        edgePictures: NiriEdgePictureState = .none,
+        recordsPresentationGeometry: Bool = false
     ) {
+        self.edgePictures = edgePictures
+        self.recordsPresentationGeometry = recordsPresentationGeometry
         self.geometry = geometry
         area = geometry.resolveWorkingArea()
         (primaryGap, secondaryGap) = geometry.axisGaps()
@@ -34,10 +40,23 @@ struct NiriCalculationContext {
     }
 }
 
+enum NiriEdgeTuck {
+    case settledOnly
+    case windowAnimations(NiriWindow.AnimationAxes)
+
+    func permitsTuck(orientation: Monitor.Orientation) -> Bool {
+        switch self {
+        case .settledOnly: false
+        case let .windowAnimations(windowAxes): !windowAxes.contains(.primary(for: orientation))
+        }
+    }
+}
+
 struct NiriViewportSampling {
     let viewOffset: CGFloat
     let settledVisibilityOffset: CGFloat?
     let isSettled: Bool
+    let tucksStationaryEdges: Bool
 }
 
 struct NiriViewportSelection {
@@ -53,10 +72,10 @@ struct NiriContainerLayoutContext {
 
 struct NiriColumnLayoutPass {
     let context: NiriCalculationContext
-    let prepared: NiriPreparedLayoutColumns
     let viewport: NiriLayoutViewport
     let activeIndex: Int
     let viewPosition: CGFloat
     let selectedNodeId: NodeId?
-    let settledContentFrame: CGRect?
+    let isSettled: Bool
+    let tuckContentFrame: CGRect?
 }

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+#if OMNIWM_SCRIPT_ARC_AUDIT
+    import ScriptARCCounters
+#endif
 
 struct AXFrameBatchOptions {
     let isRetry: Bool
@@ -47,6 +50,26 @@ extension AXManager {
         }
     }
 
+    func rejectInWorkspaceFrameSettlements(_ target: AXFrameApplicationTarget) {
+        for settlement in workspaceFrameSettlements {
+            settlement.reject(target)
+        }
+    }
+
+    private func workspaceFrameSettlementObserver(
+        for target: AXFrameApplicationTarget,
+        after observer: FrameApplicationTerminalObserver?
+    ) -> FrameApplicationTerminalObserver? {
+        let settlementObservers = workspaceFrameSettlements.compactMap { $0.observe(target) }
+        guard !settlementObservers.isEmpty else { return observer }
+        return { result in
+            observer?(result)
+            for settlementObserver in settlementObservers {
+                settlementObserver(result)
+            }
+        }
+    }
+
     private func enqueueFrameApplicationsUsingBuffer(
         _ frames: [AXFrameApplicationTarget],
         options: AXFrameBatchOptions,
@@ -65,19 +88,12 @@ extension AXManager {
             let pid = target.pid
             let windowId = target.windowId
             if inactiveWorkspaceWindowIds.contains(windowId) {
-                workspaceFrameSettlement?.reject(target)
+                rejectInWorkspaceFrameSettlements(target)
                 continue
             }
-            let settlementObserver = options.isRetry ? nil : workspaceFrameSettlement?.observe(target)
-            let terminalObserver: FrameApplicationTerminalObserver?
-            if let settlementObserver {
-                terminalObserver = { result in
-                    options.terminalObserver?(result)
-                    settlementObserver(result)
-                }
-            } else {
-                terminalObserver = options.terminalObserver
-            }
+            let terminalObserver = options.isRetry
+                ? options.terminalObserver
+                : workspaceFrameSettlementObserver(for: target, after: options.terminalObserver)
             let decision = frameLedger.prepareFrameApplication(
                 target,
                 isRetry: options.isRetry,
@@ -89,13 +105,15 @@ extension AXManager {
             if decision.shouldCancelPendingRetry {
                 cancelPendingFrameRetry(for: windowId)
             }
-            deferredDeliveries.append(contentsOf: decision.deliveries)
+            if !decision.deliveries.isEmpty {
+                deferredDeliveries.append(contentsOf: decision.deliveries)
+            }
             guard let request = decision.request else { continue }
             if framesByPid[pid] == nil {
                 framesByPid[pid] = []
                 framesByPid[pid]?.reserveCapacity(8)
             }
-            framesByPid[pid]?.append(request)
+            framesByPid[pid, default: []].append(request)
         }
 
         dispatchFrameApplications(framesByPid)
@@ -107,6 +125,9 @@ extension AXManager {
 
     private func dispatchFrameApplications(_ framesByPid: [pid_t: [AXFrameApplicationRequest]]) {
         for (pid, appFrames) in framesByPid where !appFrames.isEmpty {
+            #if OMNIWM_SCRIPT_ARC_AUDIT
+                if script_arc_placement_frame_mailbox(UInt32(appFrames.count), false) { continue }
+            #endif
             guard let context = AppAXContextRegistry.contexts[pid] else {
                 handleFrameApplyResults(
                     appFrames.map {

@@ -15,19 +15,29 @@ Use [App Rules](/features/app-rules/) to exclude problematic apps from tiling or
 
 ## Swap windows by dragging
 
-Hold the configured mouse-move modifier and drag a tiled window onto another to swap them; this works in both layouts. On Niri, add `Shift` to insert into a column instead. In Dwindle the drag swaps whole tiles, so a tab group moves with all of its members, the drop target is outlined while you hover it, releasing anywhere else changes nothing, and `Shift` has no effect. The modifier defaults to `Option` and can be changed or disabled in **Settings → Mouse & Trackpad**. In [Overview](/features/overview/), dragging a thumbnail needs no modifier and targets a workspace, window position, or Niri column gap.
+Drag a tiled window by its title bar to rearrange it or move it onto another display. Native title-bar movement is always available. In [Overview](/features/overview/), drag a thumbnail to a workspace, window position or Niri column gap.
 
-## Resize with a right-drag
+Niri rearranges columns and windows while you drag. Dwindle swaps tiles at their centers and inserts beside tiles, between splits or at workspace edges. A Dwindle tab group moves as one tile. Dragging an individual tab by its rail moves just that tab.
 
-Hold the configured right-mouse resize modifier (`Option` by default) and right-drag a tiled window to resize it in either layout.
+Moves work between Niri and Dwindle in any combination. **Dwindle Group Across Displays** in **Settings → Mouse & Trackpad** chooses whether a title-bar drag carries the whole group or only the active window. A whole group moved into Niri becomes a tabbed column. A swap that would not fit the destination is refused, and a drop on a fullscreen space cancels.
+
+The **Move windows** trackpad gesture stays on the starting display. In Niri, neighbouring windows make room as you drag. Pause over a column to stack, then lift to settle. A tabbed column moves together. In an ordinary stack you move one window. In Dwindle, drag a tile or group over another tile’s middle to swap, near its edge to insert beside it, or over a divider to insert between tiles. Lift to settle. Undo takes back a move.
+
+## Resize a window
+
+Drag a tiled window's edge or corner to resize it. Niri and Dwindle adjust the layout while you drag, and the change finishes when you release. Hold `Option` during an edge drag to resize around the center. Trackpad and keyboard resizing also update the real windows directly.
 
 ## Scroll the strip with a mouse wheel
 
 Hold `Option + Shift + Mouse Scroll Wheel` (default, configurable) to scroll along the active Niri primary axis: left/right in horizontal orientation or up/down in vertical orientation.
 
+If a smooth mouse wheel needs too much movement to switch columns, expand **Scroll columns** under **Settings → Mouse & Trackpad → Trackpad** and increase **Mouse wheel sensitivity**. The default `1.0x` preserves existing behavior. Higher values speed up window navigation without changing normal scrolling in apps or trackpad sensitivity. The same setting is available as `mouseWheelSensitivity` in the `gestures` table.
+
 ## Trackpad gestures
 
-Use 2/3/4-finger gestures (configurable) along the active Niri primary axis; direction can be inverted.
+Use three or four fingers (configurable) to scroll along the active Niri primary axis; direction can be inverted. Workspace switching and window move/resize also support two fingers, but column scrolling does not.
+
+A contact that macOS labels as a palm or the side of a hand, or one much larger than a fingertip, does not count toward a gesture's finger count. A palm resting on the trackpad therefore neither turns a two-finger scroll into a three-finger gesture nor stops a three-finger swipe made beside it.
 
 The **Trackpad scroll style** picker under **Settings → Mouse & Trackpad → Trackpad Gestures → Scroll columns** chooses how the strip responds:
 
@@ -38,9 +48,9 @@ All five gesture assignments appear together in **Trackpad Gestures**. You can s
 
 ## Move and resize with the trackpad (opt-in)
 
-Enable **Move windows** or **Resize windows** in **Settings → Mouse & Trackpad → Trackpad Gestures** to drag without clicking. The gesture targets the tiled window under the cursor in either layout; lift all fingers to finish. Move swaps with the window under the drop position and stays on the starting monitor. Resize adjusts the nearest movable edges. The pointer itself stays in place.
+Enable **Move windows** or **Resize windows** in **Settings → Mouse & Trackpad → Trackpad Gestures** to drag the tiled window under the pointer without clicking. Both layouts rearrange as you move. Lift to settle. Resize adjusts the nearest movable edges. The pointer stays in place.
 
-Choose two, three, or four fingers for each action. Defaults are four fingers to move and three to resize, with both actions disabled. Column scrolling is on by default with three fingers, so the Resize row first offers **Set Up…**; pick another finger count (two fingers can intercept normal scrolling in apps) or turn off **Scroll columns**. A window gesture needs a finger count unused by other enabled OmniWM gestures, including column scrolling, workspace switching, and Overview. **Set Up…** previews which conflicting gestures would turn off and lets you choose before applying the assignment. You can also reassign or disable those gestures yourself. At **1.0x** sensitivity, a full trackpad sweep travels across the starting screen.
+Choose two, three, or four fingers for each action. Defaults are four fingers to move and three to resize, with both actions disabled. Column scrolling is on by default with three fingers, so the Resize row first offers **Set Up…**; pick another finger count (two fingers can intercept normal scrolling in apps) or turn off **Scroll columns**. A window gesture needs a finger count unused by other enabled OmniWM gestures, including column scrolling, workspace switching, and Overview. **Set Up…** previews which conflicting gestures would turn off and lets you choose before applying the assignment. You can also reassign or disable those gestures yourself. Adjust **Move speed** and **Resize speed** independently. At the default Move speed of **2.0x**, half a trackpad sweep travels one starting-screen width. Resize starts at **1.0x**.
 
 Turn off matching macOS gestures in **System Settings → Trackpad → More Gestures** to prevent Mission Control, App Exposé, or full-screen app switching from firing alongside window gestures.
 

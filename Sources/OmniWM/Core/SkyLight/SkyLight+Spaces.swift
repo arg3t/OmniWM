@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -215,6 +215,16 @@ extension SkyLight {
                 fullscreenSpaceIds: fullscreenSpaceIds
             )
         }
+    }
+
+    func currentSpaceUUID(forDisplay identifier: String) -> String? {
+        let cid = getMainConnectionID()
+        guard cid != 0,
+              let displaySpaces = spaces.copyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]],
+              let display = displaySpaces.first(where: { $0["Display Identifier"] as? String == identifier })
+              ?? displaySpaces.first(where: { $0["Display Identifier"] as? String == "Main" })
+        else { return nil }
+        return (display["Current Space"] as? [String: Any])?["uuid"] as? String
     }
 
     nonisolated static func displayUUID(for displayId: CGDirectDisplayID) -> String? {

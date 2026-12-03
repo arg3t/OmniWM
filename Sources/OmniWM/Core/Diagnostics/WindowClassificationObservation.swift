@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -178,9 +178,11 @@ struct WindowClassificationRulesSnapshot: Codable, Equatable, Sendable {
             axSubrole: rule.axSubrole.map(RuntimeTraceLimits.boundedString),
             layout: rule.layout,
             assignToWorkspace: rule.assignToWorkspace.map(RuntimeTraceLimits.boundedString),
+            assignToWorkspaceForAllWindows: rule.assignToWorkspaceForAllWindows,
             initialContainerPrimarySpan: rule.initialContainerPrimarySpan,
             minWidth: rule.minWidth,
-            minHeight: rule.minHeight
+            minHeight: rule.minHeight,
+            scratchpad: rule.scratchpad
         )
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -16,11 +16,13 @@ extension AXEventHandler {
             {
                 return
             }
-            self.handleAppActivation(
-                pid: expectedToken.pid,
-                source: .focusedWindowChanged,
-                origin: .probe
-            )
+            MainThreadAXSpanTrace.measure(.focusProbe, pid: expectedToken.pid, windowId: expectedToken.windowId) {
+                _ = self.handleAppActivation(
+                    pid: expectedToken.pid,
+                    source: .focusedWindowChanged,
+                    origin: .probe
+                )
+            }
         }
     }
 
@@ -30,6 +32,9 @@ extension AXEventHandler {
         origin: ActivationCallOrigin
     ) -> Bool {
         guard acceptsActivationSource(pid: pid, source: source) else { return false }
+        guard !suppressesActivationDuringAppHideHandoff(pid: pid, source: source, origin: origin) else {
+            return false
+        }
         if origin == .external, source != .focusedWindowChanged {
             latestNativeActivationPID = pid
         }
@@ -37,11 +42,16 @@ extension AXEventHandler {
             pid: pid,
             source: source,
             origin: origin
-        )
+        ) && !reconcileHiddenAppBeforeActivation(pid: pid, source: source, origin: origin)
     }
 
     func acceptsActivationFacts(_ facts: ActivationFacts, observedToken: WindowToken?) -> Bool {
         guard acceptsActivationSource(pid: facts.pid, source: facts.source) else { return false }
+        guard !suppressesActivationDuringAppHideHandoff(
+            pid: facts.pid, source: facts.source, origin: facts.origin
+        ), !reconcileHiddenAppBeforeActivation(
+            pid: facts.pid, source: facts.source, origin: facts.origin
+        ) else { return false }
         return !suppressBackgroundFocusObservationIfNeeded(
             pid: facts.pid,
             source: facts.source,
@@ -149,7 +159,7 @@ extension AXEventHandler {
             return true
         }
         guard let entry = controller?.workspaceManager.entry(for: token) else { return false }
-        if AXWindowService.processIdentifier(entry.axRef) == pid {
+        if let axRef = entry.axRef, AXWindowService.processIdentifier(axRef) == pid {
             return true
         }
         return identityAliasesByWindowId[token.windowId]?.contains(pid: pid) == true

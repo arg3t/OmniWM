@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -58,6 +58,12 @@ final class SwipeTracker {
         let totalDelta = history.reduce(0.0) { $0 + $1.delta }
         let velocity = totalDelta / totalTime
         return velocity.isFinite ? velocity : 0
+    }
+
+    func velocity(atRelease timestamp: TimeInterval) -> Double {
+        guard timestamp.isFinite else { return 0 }
+        trimHistory(currentTime: timestamp)
+        return velocity()
     }
 
     private func trimHistory(currentTime: TimeInterval) {

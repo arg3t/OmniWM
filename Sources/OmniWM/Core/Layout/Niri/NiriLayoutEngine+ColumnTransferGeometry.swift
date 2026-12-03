@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -39,6 +39,10 @@ extension NiriLayoutEngine {
         from snapshot: ColumnMutationSnapshot,
         context: NiriInteractionContext
     ) -> NiriProjectedGeometrySnapshot {
+        resolvePrimaryContainerSpans(
+            in: context.workspaceId, workingFrame: context.workingFrame,
+            gaps: context.gaps, orientation: context.orientation, motion: context.motion
+        )
         let geometry = projectedGeometrySnapshot(
             in: context.workspaceId, workingFrame: context.workingFrame,
             gaps: context.gaps, orientation: context.orientation

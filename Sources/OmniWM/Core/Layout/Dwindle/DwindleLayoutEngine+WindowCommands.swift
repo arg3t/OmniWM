@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -153,7 +153,19 @@ extension DwindleLayoutEngine {
             return nil
         }
 
-        _ = tile.toggleFullscreen(for: handle)
+        let fullscreen = tile.toggleFullscreen(for: handle)
+        onFullscreenChange?(handle, !fullscreen)
         return handle
+    }
+
+    func toggleFullscreen(for token: WindowToken, in workspaceId: WorkspaceDescriptor.ID) -> Bool {
+        assertSanctionedMutation()
+        guard let state = existingState(for: workspaceId),
+              let tile = state.leafByToken[token]?.tile,
+              visibleMember(in: tile, excluding: state.excludedTokens)?.token == token
+        else { return false }
+        let fullscreen = tile.toggleFullscreen(for: token)
+        onFullscreenChange?(token, !fullscreen)
+        return true
     }
 }

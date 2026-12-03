@@ -1,53 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 @testable import OmniWM
 import XCTest
 
 final class HotkeySettingsDisplayModelTests: XCTestCase {
-    func testSearchFindsAdvancedSizingCommands() {
-        let ids = [
-            "setContainerPrimarySpan.decrease10Percent",
-            "setContainerPrimarySpan.increase10Percent",
-            "setWindowSecondarySpan.decrease10Percent",
-            "setWindowSecondarySpan.increase10Percent"
+    func testSearchFindsSizingColumnAndNormalCommands() {
+        let sizing = [
+            "resizeContainerPrimarySpan.shrink",
+            "resizeContainerPrimarySpan.grow",
+            "resizeWindowSecondarySpan.shrink",
+            "resizeWindowSecondarySpan.grow"
         ]
-        let bindings = HotkeyBindingRegistry.defaults().filter { ids.contains($0.id) }
-
-        XCTAssertEqual(
-            Set(searchIDs("increase", bindings: bindings)),
-            Set(["setContainerPrimarySpan.increase10Percent", "setWindowSecondarySpan.increase10Percent"])
-        )
-        XCTAssertEqual(
-            Set(searchIDs("decrease", bindings: bindings)),
-            Set(["setContainerPrimarySpan.decrease10Percent", "setWindowSecondarySpan.decrease10Percent"])
-        )
+        let cases: [(String, [String], [String])] = [
+            ("increase", sizing, ["resizeContainerPrimarySpan.grow", "resizeWindowSecondarySpan.grow"]),
+            ("decrease", sizing, ["resizeContainerPrimarySpan.shrink", "resizeWindowSecondarySpan.shrink"]),
+            ("column", ["moveColumn.left", "moveColumn.right"], ["moveColumn.left", "moveColumn.right"]),
+            ("left", ["move.left", "moveColumn.left"], ["move.left", "moveColumn.left"])
+        ]
+        for (search, ids, expected) in cases {
+            let bindings = HotkeyBindingRegistry.defaults().filter { ids.contains($0.id) }
+            XCTAssertEqual(bindings.count, ids.count, search)
+            XCTAssertEqual(Set(searchIDs(search, bindings: bindings)), Set(expected), search)
+        }
     }
 
-    func testSearchFindsAdvancedColumnCommands() {
-        let ids = ["moveColumn.left", "moveColumn.right"]
+    func testSearchFindsWindowMarkActionsAndTheyDefaultUnassigned() throws {
+        let ids = ["setWindowMark", "removeWindowMark"]
         let bindings = HotkeyBindingRegistry.defaults().filter { ids.contains($0.id) }
 
-        XCTAssertEqual(Set(searchIDs("column", bindings: bindings)), Set(ids))
+        XCTAssertEqual(Set(searchIDs("mark", bindings: bindings)), Set(ids))
+        XCTAssertEqual(bindings.count, ids.count)
+        XCTAssertTrue(bindings.allSatisfy(\.binding.isUnassigned))
+        XCTAssertEqual(
+            Set(bindings.map(\.command.displayName)),
+            Set(["Set Mark on Focused Window", "Remove Mark from Focused Window"])
+        )
     }
 
     func testSearchFindsAdvancedCommandByConfiguredShortcut() throws {
         let shortcut = try XCTUnwrap(KeySymbolMapper.fromHumanReadable("Hyper+Minus"))
         let binding = try XCTUnwrap(HotkeyBindingRegistry.makeBinding(
-            id: "setContainerPrimarySpan.decrease10Percent",
+            id: "resizeContainerPrimarySpan.shrink",
             binding: shortcut
         ))
 
         XCTAssertEqual(searchIDs("hyper+minus", bindings: [binding]), [binding.id])
-    }
-
-    func testSearchIncludesNormalAndAdvancedCommands() {
-        let ids = ["move.left", "moveColumn.left"]
-        let bindings = HotkeyBindingRegistry.defaults().filter { ids.contains($0.id) }
-
-        XCTAssertEqual(bindings.count, ids.count)
-        XCTAssertEqual(Set(searchIDs("left", bindings: bindings)), Set(ids))
     }
 
     func testListShowsAdvancedCommandsAndExcludesUnassignableCommands() throws {
@@ -75,6 +74,54 @@ final class HotkeySettingsDisplayModelTests: XCTestCase {
             let ids = Set(group.bindings.map(\.id))
             XCTAssertEqual(group.bindings.map(\.id), bindings.filter { ids.contains($0.id) }.map(\.id))
         }
+    }
+
+    func testSearchGroupsPresentationBindingsAndFindsDefaultAlias() throws {
+        let defaults = HotkeyBindingRegistry.defaults()
+        let reveal = try XCTUnwrap(defaults.first { $0.command == .paletteShortcut(.reveal) })
+        let switchDisplay = try XCTUnwrap(defaults.first { $0.command == .overviewShortcut(.nextDisplay) })
+        let bindings = [reveal, switchDisplay]
+        let shortcuts = PresentationShortcuts.defaults
+
+        let groups = HotkeySettingsDisplayModel.search("", bindings: bindings, presentationShortcuts: shortcuts)
+        XCTAssertEqual(groups.map(\.category), [.commandPalette, .overview])
+        XCTAssertEqual(groups.flatMap(\.bindings), bindings)
+
+        let revealSpec = try XCTUnwrap(ActionCatalog.spec(for: reveal.command))
+        let alias = KeyBinding(keyCode: UInt32(kVK_ANSI_KeypadEnter), modifiers: revealSpec.defaultBinding.modifiers)
+        let matches = HotkeySettingsDisplayModel.search(
+            alias.humanReadableString, bindings: bindings, presentationShortcuts: shortcuts
+        )
+        XCTAssertEqual(matches.flatMap(\.bindings), [reveal])
+    }
+
+    @MainActor
+    func testRecordingPresentationBindingKeepsGlobalAndOtherSurfaceBindings() throws {
+        let settings = InputControllerTestSupport.controller(for: self).settings
+        let defaults = HotkeyBindingRegistry.defaults()
+        let setMark = try XCTUnwrap(defaults.first { $0.command == .paletteShortcut(.setMark) })
+        let removeMark = try XCTUnwrap(defaults.first { $0.command == .paletteShortcut(.removeMark) })
+        let switchDisplay = try XCTUnwrap(defaults.first { $0.command == .overviewShortcut(.nextDisplay) })
+        let openPalette = try XCTUnwrap(defaults.first { $0.command == .openCommandPalette })
+
+        let markSpec = try XCTUnwrap(ActionCatalog.spec(for: setMark.command))
+        let shared = HotkeyTrigger.chord(markSpec.defaultBinding)
+        settings.hotkeyBindings = [setMark, removeMark, switchDisplay, openPalette]
+        settings.updateTrigger(for: switchDisplay.id, newTrigger: shared)
+        settings.updateTrigger(for: openPalette.id, newTrigger: shared)
+
+        guard case let .conflict(alert) = HotkeyBindingEditor.capture(shared, for: removeMark.id, settings: settings)
+        else {
+            return XCTFail("Expected Replace for a chord shared by two mark actions")
+        }
+        XCTAssertEqual(alert.conflictingCommands, [setMark.command.localizedDisplayName])
+        HotkeyBindingEditor.applyConflictResolution(alert, settings: settings)
+
+        let saved = Dictionary(uniqueKeysWithValues: settings.hotkeyBindings.map { ($0.id, $0.binding) })
+        XCTAssertEqual(saved[setMark.id], HotkeyTrigger.unassigned)
+        XCTAssertEqual(saved[removeMark.id], shared)
+        XCTAssertEqual(saved[switchDisplay.id], shared)
+        XCTAssertEqual(saved[openPalette.id], shared)
     }
 
     func testSearchUpdatesImmediatelyAfterShortcutChanges() throws {
@@ -110,6 +157,38 @@ final class HotkeySettingsDisplayModelTests: XCTestCase {
         XCTAssertEqual(searchIDs(binding.command.layoutCompatibility.rawValue, bindings: [binding]), [binding.id])
         let groups = HotkeySettingsDisplayModel.search("zzzznotfound", bindings: HotkeyBindingRegistry.defaults())
         XCTAssertTrue(groups.isEmpty)
+    }
+
+    func testScriptSearchFindsTheDeclaredChordArgumentsAndCurrentLine() async throws {
+        let loader = ConfigScriptLoader()
+        let prefix = ["local wm = omniwm"]
+        let increase = "+12%"
+        let decrease = "-12%"
+        let grow = "Control+Option+J"
+        let shrink = "Control+Option+K"
+        let command = "set-container-primary-span"
+        let declarations = [
+            "wm.keymap.set('\(grow)', wm.cmd.setContainerPrimarySpan('\(increase)'))",
+            "wm.keymap.set('\(shrink)', wm.cmd.setContainerPrimarySpan('\(decrease)'))"
+        ]
+        func evaluate(_ lines: [String]) async throws -> [ConfigScriptBinding] {
+            try await loader.evaluate(
+                Data(lines.joined(separator: "\n").utf8),
+                hyperMask: HyperKeyModifiers.default.carbonMask
+            ).bindings
+        }
+        let rows = try await evaluate(prefix + declarations)
+        let first = try XCTUnwrap(rows.first)
+        let location = "init.luau:\(prefix.count + 1)"
+        for term in [grow.uppercased(), increase, location] {
+            XCTAssertEqual(HotkeySettingsDisplayModel.search(term, scriptBindings: rows), [first], term)
+        }
+        XCTAssertEqual(HotkeySettingsDisplayModel.search(command, scriptBindings: rows), rows)
+        XCTAssertEqual(HotkeySettingsDisplayModel.search(" ", scriptBindings: rows), rows)
+        XCTAssertTrue(HotkeySettingsDisplayModel.search(command, bindings: []).isEmpty)
+        let shifted = try await evaluate(prefix + [""] + declarations)
+        XCTAssertEqual(shifted.map(\.chord), rows.map(\.chord))
+        XCTAssertTrue(HotkeySettingsDisplayModel.search(location, scriptBindings: shifted).isEmpty)
     }
 
     private func searchIDs(_ query: String, bindings: [HotkeyBinding]) -> [String] {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -8,6 +8,9 @@ final class TabRailManager {
     typealias SelectionHandler = (TabRailInfo, Int, WindowToken?) -> Void
 
     var onSelect: SelectionHandler?
+    var ringOrderedAbove: (@MainActor (UInt32) -> UInt32?)?
+    var onDrag: ((TabRailDrag) -> Void)?
+    var acceptsDrags: (TabRailInfo) -> Bool = { _ in false }
 
     private var railWindows: [TabRailKey: TabRailWindow] = [:]
     private var railInfos: [TabRailKey: TabRailInfo] = [:]
@@ -68,7 +71,9 @@ final class TabRailManager {
                 tabCount: info.tabCount,
                 activeVisualIndex: info.activeVisualIndex,
                 activeWindowId: info.activeWindowId,
-                tabs: info.tabs
+                tabs: info.tabs,
+                orderingWindowId: command.orderingWindowId,
+                displayFrame: command.displayFrame
             )
             railInfos[command.key] = presentedInfo
             updateRail(presentedInfo, forceOrdering: false)
@@ -77,6 +82,17 @@ final class TabRailManager {
 
     func existingWindow(for key: TabRailKey) -> NSWindow? {
         railWindows[key]
+    }
+
+    func dragTarget(at point: CGPoint) -> TabRailDropTarget? {
+        for index in railWindows.indices {
+            guard let hit = railWindows[index].value.dragTarget(at: point) else { continue }
+            let key = railWindows[index].key
+            return TabRailDropTarget(
+                workspaceId: key.workspaceId, owner: key.owner, token: hit.token, visualIndex: hit.visualIndex
+            )
+        }
+        return nil
     }
 
     private func updateRail(_ info: TabRailInfo, forceOrdering: Bool) {
@@ -88,6 +104,11 @@ final class TabRailManager {
             window.onSelect = { [weak self] info, visualIndex, token in
                 self?.onSelect?(info, visualIndex, token)
             }
+            window.ringOrderedAbove = { [weak self] in self?.ringOrderedAbove?($0) }
+            window.onDrag = { [weak self] drag in
+                self?.onDrag?(drag)
+            }
+            window.acceptsDrags = { [weak self] in self?.acceptsDrags($0) ?? false }
             railWindows[key] = window
             return window
         }()

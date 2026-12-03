@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -71,22 +71,6 @@ enum FullRescanCandidateSelection {
             guard let candidates = grouped[pid] else { continue }
             try await operation(pid, candidates)
         }
-    }
-
-    static func shouldPreferFullRescanCandidate(
-        _ candidate: FullRescanWindowCandidate,
-        over current: FullRescanWindowCandidate,
-        activationPolicyByPID: [pid_t: NSApplication.ActivationPolicy],
-        ownerPID: pid_t?,
-        existingPID: pid_t?
-    ) -> Bool {
-        fullRescanCandidatePreference(
-            candidate,
-            over: current,
-            activationPolicyByPID: activationPolicyByPID,
-            ownerPID: ownerPID,
-            existingPID: existingPID
-        ).prefersCandidate
     }
 
     static func fullRescanCandidatePreference(

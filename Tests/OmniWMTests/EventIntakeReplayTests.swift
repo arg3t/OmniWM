@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import CoreGraphics
@@ -148,6 +148,21 @@ final class EventIntakeReplayTests: XCTestCase {
         intake.open(sink: sink)
         defer { intake.close() }
 
+        for _ in 0 ..< 32 {
+            intake.enqueue(.cgs(.frameChanged(windowId: 7)))
+        }
+        intake.drainNow()
+
+        let frameWindowIds = sink.received.compactMap { stamped -> UInt32? in
+            if case let .cgs(.frameChanged(windowId)) = stamped.event {
+                return windowId
+            }
+            return nil
+        }
+        XCTAssertEqual(frameWindowIds, [7])
+        XCTAssertEqual(sink.received.count, 1)
+        sink.received.removeAll()
+
         intake.enqueue(.cgs(.frameChanged(windowId: 7)))
         intake.enqueue(.cgs(.frameChanged(windowId: 7)))
         intake.enqueue(.cgs(.frameChanged(windowId: 8)))
@@ -165,25 +180,27 @@ final class EventIntakeReplayTests: XCTestCase {
     }
 
     @MainActor
-    func testCGSFrameBurstForLiveWindowDeliversOnce() {
+    func testAXTitleEventsCoalescePerWindowWithinADrain() {
         let intake = EventIntake()
         let sink = RecordingSink()
         intake.open(sink: sink)
         defer { intake.close() }
 
-        for _ in 0 ..< 32 {
-            intake.enqueue(.cgs(.frameChanged(windowId: 7)))
+        for _ in 0 ..< 5 {
+            intake.enqueue(.axWindow(.titleChanged(pid: 1, windowId: 7, callbackGeneration: nil)))
         }
+        intake.enqueue(.axWindow(.titleChanged(pid: 1, windowId: 8, callbackGeneration: nil)))
+        intake.drainNow()
+        intake.enqueue(.axWindow(.titleChanged(pid: 1, windowId: 7, callbackGeneration: nil)))
         intake.drainNow()
 
-        let frameWindowIds = sink.received.compactMap { stamped -> UInt32? in
-            if case let .cgs(.frameChanged(windowId)) = stamped.event {
+        let titles = sink.received.compactMap { stamped -> UInt32? in
+            if case let .axWindow(.titleChanged(_, windowId, _)) = stamped.event {
                 return windowId
             }
             return nil
         }
-        XCTAssertEqual(frameWindowIds, [7])
-        XCTAssertEqual(sink.received.count, 1)
+        XCTAssertEqual(titles, [7, 8, 7])
     }
 
     @MainActor
@@ -315,6 +332,71 @@ final class EventIntakeReplayTests: XCTestCase {
         guard case .application(.activated) = sink.received[1].event else {
             return XCTFail("Expected appActivated second: \(sink.received)")
         }
+    }
+
+    @MainActor
+    func testPendingPressRetainsMatchingDragTarget() throws {
+        let intake = EventIntake()
+        let sink = RecordingSink()
+        intake.open(sink: sink)
+        defer { intake.close() }
+
+        XCTAssertFalse(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 12, timestamp: 20))
+
+        intake.enqueue(.leftMouseDown(.init(location: .zero, modifiers: [], timestamp: 10, windowServerFrames: [:])))
+        intake.enqueue(.leftMouseUp(location: .zero))
+        intake.enqueue(.leftMouseDown(.init(location: .zero, modifiers: [], timestamp: 30, windowServerFrames: [:])))
+        XCTAssertTrue(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 12, timestamp: 20))
+        XCTAssertTrue(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 24, timestamp: 40))
+        intake.drainNow()
+
+        XCTAssertEqual(sink.received.count, 3)
+        guard case let .leftMouseDown(first) = try XCTUnwrap(sink.received.first).event,
+              case let .leftMouseDown(second) = try XCTUnwrap(sink.received.last).event
+        else { return XCTFail("Expected two presses around the release") }
+        XCTAssertEqual(first.dragTarget?.windowId, 12)
+        XCTAssertEqual(second.dragTarget?.windowId, 24)
+        XCTAssertFalse(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 24, timestamp: 40))
+
+        intake.enqueue(.leftMouseDown(.init(location: .zero, modifiers: [], timestamp: 50, windowServerFrames: [:])))
+        intake.enqueue(.leftMouseUp(location: .zero))
+        XCTAssertTrue(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 12, timestamp: 60))
+        intake.removePendingMouseEvents(includingButtons: true)
+        XCTAssertFalse(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 12, timestamp: 60))
+        intake.enqueue(.leftMouseDown(.init(location: .zero, modifiers: [], timestamp: 70, windowServerFrames: [:])))
+        XCTAssertTrue(intake.recordPendingLeftMouseDragTarget(at: .zero, windowId: 24, timestamp: 80))
+        intake.drainNow()
+
+        XCTAssertEqual(sink.received.count, 4)
+        guard case let .leftMouseDown(later) = try XCTUnwrap(sink.received.last).event else {
+            return XCTFail("Expected the press received after cancellation")
+        }
+        XCTAssertEqual(later.dragTarget?.windowId, 24)
+    }
+
+    @MainActor
+    func testDroppingMouseMovementKeepsQueuedPressAndRelease() {
+        let intake = EventIntake()
+        let sink = RecordingSink()
+        intake.open(sink: sink)
+        defer { intake.close() }
+        let press = LeftMouseDownIntake(location: .zero, modifiers: [], timestamp: 10, windowServerFrames: [:])
+        let windowId = 12
+
+        intake.enqueue(.leftMouseDown(press))
+        intake.enqueue(.mouseDragged(button: .left, location: .zero))
+        intake.enqueue(.leftMouseUp(location: .zero))
+        intake.removePendingMouseEvents(includingButtons: false)
+        XCTAssertTrue(intake.recordPendingLeftMouseDragTarget(
+            at: .zero, windowId: windowId, timestamp: press.timestamp
+        ))
+        intake.drainNow()
+
+        guard sink.received.count == 2,
+              case let .leftMouseDown(kept) = sink.received[0].event,
+              case .leftMouseUp = sink.received[1].event
+        else { return XCTFail("Expected only the press and the release, got \(sink.received.map(\.event))") }
+        XCTAssertEqual(kept.dragTarget?.windowId, windowId)
     }
 
     @MainActor
@@ -547,13 +629,10 @@ final class EventIntakeReplayTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeFullscreenRekeyAndSuspensionPrecedeLaterExpiry() throws {
-        try assertNativeFullscreenExpiryOrdering(expiryFirst: false)
-    }
-
-    @MainActor
-    func testNativeFullscreenExpiryPrecedesLaterRekeyAndSuspension() throws {
-        try assertNativeFullscreenExpiryOrdering(expiryFirst: true)
+    func testNativeFullscreenExpiryOrdering() throws {
+        for expiryFirst in [false, true] {
+            try assertNativeFullscreenExpiryOrdering(expiryFirst: expiryFirst)
+        }
     }
 
     @MainActor
@@ -725,14 +804,14 @@ final class EventIntakeReplayTests: XCTestCase {
             IPCCommandIntake(
                 perform: { controller in
                     guard controller.workspaceManager.rekeyWindow(
-                        from: originalToken,
-                        to: replacementToken,
-                        newAXRef: WindowAdmissionTestSupport.axRef(for: replacementToken)
-                    ) != nil,
-                        controller.workspaceManager.markNativeFullscreenSuspended(
-                            replacementToken,
-                            ownsNativeFocus: false
-                        )
+                              from: originalToken,
+                              to: replacementToken,
+                              newAXRef: WindowAdmissionTestSupport.axRef(for: replacementToken)
+                          ) != nil,
+                          controller.workspaceManager.markNativeFullscreenSuspended(
+                              replacementToken,
+                              ownsNativeFocus: false
+                          )
                     else {
                         return .notFound
                     }
@@ -949,24 +1028,12 @@ final class EventIntakeReplayTests: XCTestCase {
         XCTAssertEqual(border.windowId, scenario.tokenB.windowId)
         XCTAssertEqual(border.frame, frame)
 
+        let zeroWorld = WorldView(controller: controller, liveBoundsProvider: { _ in .zero })
+        XCTAssertNil(SurfaceDerivation.deriveBorder(world: zeroWorld))
+
         controller.settings.borders.enabled = false
         let disabledWorld = WorldView(controller: controller, liveBoundsProvider: { _ in frame })
         XCTAssertNil(SurfaceDerivation.deriveBorder(world: disabledWorld))
-    }
-
-    @MainActor
-    func testZeroSizedBorderFrameYieldsNoBorder() throws {
-        let pid: pid_t = 100
-        let scenario = try makeScenario(pid: pid)
-        defer { scenario.tearDown() }
-        let controller = scenario.controller
-
-        scenario.system.focusedWindowIdByPid[pid] = scenario.tokenB.windowId
-        controller.eventIntake.enqueue(.axWindow(.focusedWindowChanged(pid: pid, callbackGeneration: nil)))
-        scenario.drainToQuiescence()
-
-        let world = WorldView(controller: controller, liveBoundsProvider: { _ in .zero })
-        XCTAssertNil(SurfaceDerivation.deriveBorder(world: world))
     }
 
     @MainActor

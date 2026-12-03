@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Darwin
 import Foundation
@@ -22,16 +22,12 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
         """.utf8)
     }
 
-    func testCurrentProtocolVersionIsSeventeen() {
-        XCTAssertEqual(OmniWMIPCProtocol.version, 17)
-    }
-
     func testScratchpadCommandDecodesLiteralScratchpadIndexField() throws {
         let data = Data(#"{"name":"scratchpad-assign","arguments":{"scratchpadIndex":4}}"#.utf8)
 
         XCTAssertEqual(
             try JSONDecoder().decode(IPCCommandRequest.self, from: data),
-            .scratchpad(.assign(index: 4))
+            .init(.scratchpad(.assign(index: 4)))
         )
     }
 
@@ -39,7 +35,7 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
 
-        let data = try encoder.encode(IPCCommandRequest.scratchpad(.toggle(index: 10)))
+        let data = try encoder.encode(IPCCommandRequest(.scratchpad(.toggle(index: 10))))
 
         XCTAssertEqual(
             String(decoding: data, as: UTF8.self),
@@ -183,7 +179,7 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
 
         let request = requestLine(version: 11, kind: "workspace", payload: #"{"name":"move-to-monitor"}"#)
         XCTAssertThrowsError(try IPCWire.decodeRequest(from: request))
-        await connection.process(String(decoding: request, as: UTF8.self))
+        await connection.process(request)
 
         let clientDescriptor = clientHandle.fileDescriptor
         let responseData = try Self.readResponseLine(from: clientDescriptor)
@@ -200,7 +196,7 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
         withExtendedLifetime(controller) {}
     }
 
-    func testV16ConnectionRejectsWindowQueriesButAllowsVersionRequests() async throws {
+    func testV19ConnectionRejectsWindowQueriesButAllowsVersionRequests() async throws {
         var sockets = [Int32](repeating: -1, count: 2)
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else {
             throw ConnectionTestError.socketPairFailed
@@ -213,9 +209,9 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
 
         for kind in ["query", "version"] {
             let request = requestLine(
-                version: 16, kind: kind, payload: kind == "query" ? #"{"name":"windows"}"# : "{}"
+                version: 19, kind: kind, payload: kind == "query" ? #"{"name":"windows"}"# : "{}"
             )
-            await connection.process(String(decoding: request, as: UTF8.self))
+            await connection.process(request)
             let responseData = try Self.readResponseLine(from: clientHandle.fileDescriptor)
             let response = try IPCWire.decodeResponse(from: responseData)
 
@@ -223,7 +219,7 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
             XCTAssertEqual(response.kind, kind == "query" ? .query : .version)
             XCTAssertEqual(response.ok, kind == "version")
             XCTAssertEqual(response.code, kind == "query" ? .protocolMismatch : nil)
-            XCTAssertEqual(protocolVersion(in: response), 17)
+            XCTAssertEqual(protocolVersion(in: response), OmniWMIPCProtocol.version)
         }
 
         await connection.stop()
@@ -268,7 +264,7 @@ final class IPCProtocolEnvelopeTests: XCTestCase {
 
     func testVersionResultCarriesTheBuildFingerprintOnTheWire() throws {
         let result = IPCVersionResult(
-            protocolVersion: 17,
+            protocolVersion: 20,
             appVersion: "0.6.5",
             gitHash: "5a82c1f5",
             buildConfiguration: "release",

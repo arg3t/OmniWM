@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -44,6 +44,52 @@ extension DwindleLayoutEngine {
             current = parent
         }
         return false
+    }
+
+    @discardableResult
+    func resizeSelected(
+        toward direction: Direction,
+        by step: CGFloat,
+        in workspaceId: WorkspaceDescriptor.ID
+    ) -> Bool {
+        assertSanctionedMutation()
+        guard let state = existingState(for: workspaceId),
+              let selected = selectedNode(in: workspaceId)
+        else { return false }
+
+        let targetOrientation = direction.dwindleOrientation
+        let preferFirstChild = targetOrientation == .horizontal
+        var preferred: DwindleNode?
+        var fallback: DwindleNode?
+        var current = selected
+        while preferred == nil, let parent = current.parent {
+            if parent.splitOrientation == targetOrientation,
+               splitHasTwoVisibleBranches(parent, excluding: state.excludedTokens)
+            {
+                if current.isFirstChild(of: parent) == preferFirstChild {
+                    preferred = parent
+                } else if fallback == nil {
+                    fallback = parent
+                }
+            }
+            current = parent
+        }
+
+        guard let split = preferred ?? fallback,
+              case let .split(orientation, ratio) = split.kind
+        else { return false }
+
+        let grows = direction == .right || direction == .up
+        let clampedRatio = clampedRatioRespectingMinimums(
+            grows ? ratio + step : ratio - step,
+            for: split,
+            innerGap: settings.innerGap,
+            excludedTokens: state.excludedTokens
+        )
+        let movesTowardDirection = grows ? clampedRatio > ratio : clampedRatio < ratio
+        guard movesTowardDirection else { return false }
+        split.kind = .split(orientation: orientation, ratio: clampedRatio)
+        return true
     }
 
     @discardableResult

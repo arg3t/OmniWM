@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import wchar_h
 import xlocale
-
-@_silgen_name("wcwidth_l")
-private func localeCellWidth(_ scalar: Int32, _ locale: locale_t) -> Int32
 
 private struct TerminalWidthLocale: ~Copyable, @unchecked Sendable {
     let value: locale_t
@@ -26,7 +23,9 @@ enum TerminalCellWidth {
     private static let locale = TerminalWidthLocale()
 
     static func measure(_ string: some StringProtocol) -> Int {
-        string.reduce(into: 0) { width, character in
+        let previousLocale = uselocale(locale.value)
+        defer { uselocale(previousLocale) }
+        return string.reduce(into: 0) { width, character in
             width += measure(character)
         }
     }
@@ -56,14 +55,7 @@ enum TerminalCellWidth {
                 emojiCount += 1
             }
 
-            let scalarWidth = localeCellWidth(Int32(scalar.value), locale.value)
-            if scalarWidth >= 0 {
-                width += Int(scalarWidth)
-            } else if properties.generalCategory != .control,
-                      !properties.isDefaultIgnorableCodePoint
-            {
-                width += 1
-            }
+            width += cellWidth(of: scalar, properties)
         }
 
         if regionalIndicatorCount == 2 ||
@@ -76,5 +68,17 @@ enum TerminalCellWidth {
         }
 
         return width
+    }
+
+    private static func cellWidth(of scalar: Unicode.Scalar, _ properties: Unicode.Scalar.Properties) -> Int {
+        switch properties.generalCategory {
+        case .nonspacingMark,
+             .enclosingMark:
+            return 0
+        default:
+            let width = wcwidth(Int32(scalar.value))
+            if width >= 0 { return Int(width) }
+            return properties.generalCategory == .control || properties.isDefaultIgnorableCodePoint ? 0 : 1
+        }
     }
 }

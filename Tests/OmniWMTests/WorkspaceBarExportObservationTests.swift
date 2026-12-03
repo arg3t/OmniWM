@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 import Observation
@@ -42,6 +42,6 @@ final class WorkspaceBarExportObservationTests: XCTestCase {
         export.workspaceBar.textColor = nil
         export.scratchpads.labels = ["3": "COMMS"]
 
-        XCTAssertEqual(try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(export)), export)
+        XCTAssertEqual(try SettingsLuauFixture.decode(SettingsLuauDocument.initialSource(export)), export)
     }
 }

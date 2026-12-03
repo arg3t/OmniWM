@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 extension CommandHandler {
@@ -49,54 +50,111 @@ extension CommandHandler {
         return .executed
     }
 
-    func perform(_ action: WorkspaceAction, controller: WMController) -> ExternalCommandResult {
+    func perform(_ action: WorkspaceAction, source: Source, controller: WMController) -> ExternalCommandResult {
+        if detachesWindow(action), let token = controller.focusedManagedTokenForCommand(),
+           controller.workspaceManager.entry(for: token)?.target.hostedMetadata?.role.parent != nil
+        {
+            return .attachedWindow
+        }
+        let navigation = controller.workspaceNavigationHandler
         switch action {
         case let .moveToMonitor(direction):
-            controller.workspaceNavigationHandler.moveWindowToMonitor(direction: direction)
+            return navigation.moveWindowToMonitor(direction: direction)
         case let .moveTo(index):
-            controller.workspaceNavigationHandler.moveFocusedWindow(toWorkspaceIndex: index)
-        case .moveUp:
-            controller.workspaceNavigationHandler.moveWindowToAdjacentWorkspace(direction: .up)
-        case .moveDown:
-            controller.workspaceNavigationHandler.moveWindowToAdjacentWorkspace(direction: .down)
-        case let .switchTo(index):
-            controller.workspaceNavigationHandler.switchWorkspace(index: index)
-        case let .switchSlot(slot):
-            controller.workspaceNavigationHandler.switchWorkspaceSlot(slot)
-        case let .moveToSlot(slot):
-            controller.workspaceNavigationHandler.moveFocusedWindow(toWorkspaceSlot: slot)
-        case .next:
-            controller.workspaceNavigationHandler.switchWorkspaceRelative(isNext: true)
-        case .previous:
-            controller.workspaceNavigationHandler.switchWorkspaceRelative(isNext: false)
-        case let .moveWorkspaceToMonitor(direction):
-            if let workspaceId = controller.activeWorkspace()?.id {
-                _ = controller.workspaceNavigationHandler.moveWorkspaceToMonitor(
-                    workspaceId,
-                    direction: direction,
-                    force: true
-                )
+            return navigation.moveFocusedWindow(toWorkspaceIndex: index)
+        case let .moveToOnMonitor(index, direction):
+            return navigation.moveFocusedWindow(toWorkspaceIndex: index, onMonitor: direction)
+        case .moveUp,
+             .moveDown:
+            return navigation.moveWindowToAdjacentWorkspace(direction: action == .moveUp ? .up : .down)
+        case let .switchTo(number),
+             let .switchSlot(number):
+            let autoBackAndForth = source == .shortcut && controller.settings.workspaces.autoBackAndForth
+            if case .switchTo = action {
+                return navigation.switchWorkspace(index: number, autoBackAndForth: autoBackAndForth)
             }
+            return navigation.switchWorkspaceSlotResult(number, autoBackAndForth: autoBackAndForth)
+        case let .switchAnywhere(index):
+            return navigation.switchWorkspace(index: index, anywhere: true)
+        case let .moveToSlot(slot):
+            return navigation.moveFocusedWindowToWorkspaceSlot(slot)
+        case .next,
+             .previous,
+             .backAndForth:
+            return switchRelative(action, navigation: navigation, controller: controller)
+        case let .moveWorkspaceToMonitor(direction):
+            moveActiveWorkspace(toMonitor: direction, controller: controller)
         case let .swapWithMonitor(direction):
-            controller.workspaceNavigationHandler.swapCurrentWorkspaceWithMonitor(direction: direction)
-        case .backAndForth:
-            controller.workspaceNavigationHandler.workspaceBackAndForth()
+            return navigation.swapCurrentWorkspaceWithMonitor(direction: direction)
         case .toggleLayout:
-            toggleWorkspaceLayout()
+            return toggleWorkspaceLayout()
+        case let .setLayout(layout):
+            return setWorkspaceLayout(layout)
         }
         return .executed
     }
 
-    func perform(_ action: WindowMovementAction, controller: WMController) -> ExternalCommandResult {
+    @inline(__always)
+    private func switchRelative(
+        _ action: WorkspaceAction,
+        navigation: WorkspaceNavigationHandler,
+        controller: WMController
+    ) -> ExternalCommandResult {
+        let origin = if action == .backAndForth {
+            navigation.workspaceBackAndForth()
+        } else {
+            navigation.switchWorkspaceRelative(
+                isNext: action == .next,
+                wrapAround: controller.settings.workspaces.switchWrapAroundUntracked,
+                interactionOrigin: .init(id: controller.activeWorkspace()?.id)
+            )
+        }
+        guard let origin else { return .noChange }
+        return controller.activeWorkspace()?.id == origin.id ? .noChange : .executed
+    }
+
+    private func detachesWindow(_ action: WorkspaceAction) -> Bool {
+        switch action {
+        case .moveToMonitor,
+             .moveTo,
+             .moveToOnMonitor,
+             .moveUp,
+             .moveDown,
+             .moveToSlot:
+            true
+        case .switchTo,
+             .switchAnywhere,
+             .setLayout,
+             .switchSlot,
+             .next,
+             .previous,
+             .moveWorkspaceToMonitor,
+             .swapWithMonitor,
+             .backAndForth,
+             .toggleLayout:
+            false
+        }
+    }
+
+    private func moveActiveWorkspace(toMonitor direction: Direction, controller: WMController) {
+        guard let workspaceId = controller.activeWorkspace()?.id else { return }
+        _ = controller.workspaceNavigationHandler.moveWorkspaceToMonitor(workspaceId, direction: direction, force: true)
+    }
+
+    func perform(
+        _ action: WindowMovementAction,
+        controller: WMController,
+        widening changeStart: inout NiriLayoutChangeStart?
+    ) -> ExternalCommandResult {
         switch action {
         case .down:
             moveWindowWithinContainer(direction: .down)
         case .up:
             moveWindowWithinContainer(direction: .up)
         case .downOrToWorkspaceDown:
-            controller.niriLayoutHandler.moveWindowOrToAdjacentWorkspace(direction: .down)
+            controller.niriLayoutHandler.moveWindowOrToAdjacentWorkspace(direction: .down, widening: &changeStart)
         case .upOrToWorkspaceUp:
-            controller.niriLayoutHandler.moveWindowOrToAdjacentWorkspace(direction: .up)
+            controller.niriLayoutHandler.moveWindowOrToAdjacentWorkspace(direction: .up, widening: &changeStart)
         case .consumeOrExpelLeft:
             controller.niriLayoutHandler.consumeOrExpelWindow(direction: .left)
         case .consumeOrExpelRight:
@@ -130,18 +188,20 @@ extension CommandHandler {
     }
 
     func perform(_ action: IPCMonitorFocusCommand, controller: WMController) -> ExternalCommandResult {
-        switch action {
-        case .previous:
-            controller.workspaceNavigationHandler.focusMonitorCyclic(previous: true)
-        case .next:
-            controller.workspaceNavigationHandler.focusMonitorCyclic(previous: false)
-        case .last:
-            controller.workspaceNavigationHandler.focusLastMonitor()
+        let changed = switch action {
+        case .previous: controller.workspaceNavigationHandler.focusMonitorCyclic(previous: true)
+        case .next: controller.workspaceNavigationHandler.focusMonitorCyclic(previous: false)
+        case .last: controller.workspaceNavigationHandler.focusLastMonitor()
         }
-        return .executed
+        return changed ? .executed : .noChange
     }
 
     func perform(_ action: IPCFullscreenCommand, controller: WMController) -> ExternalCommandResult {
+        if let token = controller.focusedManagedTokenForCommand(),
+           controller.workspaceManager.entry(for: token)?.target.hostedMetadata?.role.parent != nil
+        {
+            return .attachedWindow
+        }
         switch action {
         case .managed:
             toggleFullscreen()
@@ -171,6 +231,18 @@ extension CommandHandler {
             controller.niriLayoutHandler.expandContainerToAvailablePrimarySpan()
         case .resetWindowSecondarySpan:
             controller.niriLayoutHandler.resetWindowSecondarySpan()
+        case let .resizeContainerPrimarySpan(grow):
+            controller.niriLayoutHandler.setContainerPrimarySpan(
+                niriResizeChange(grow: grow, controller: controller)
+            )
+        case let .resizeWindowPrimarySpan(grow):
+            controller.niriLayoutHandler.setWindowPrimarySpan(
+                niriResizeChange(grow: grow, controller: controller)
+            )
+        case let .resizeWindowSecondarySpan(grow):
+            controller.niriLayoutHandler.setWindowSecondarySpan(
+                niriResizeChange(grow: grow, controller: controller)
+            )
         case let .setContainerPrimarySpan(change):
             controller.niriLayoutHandler.setContainerPrimarySpan(change)
         case let .setWindowPrimarySpan(change):
@@ -179,8 +251,28 @@ extension CommandHandler {
             controller.niriLayoutHandler.setWindowSecondarySpan(change)
         case .balanceSizes:
             layoutHandler(as: LayoutSizable.self)?.balanceSizes()
+        case let .setVisibleContainers(count):
+            return controller.setVisibleContainerCount(count) ? .executed : .noChange
+        case .undo:
+            stepLayoutHistory(undo: true, controller: controller)
+        case .redo:
+            stepLayoutHistory(undo: false, controller: controller)
         }
         return .executed
+    }
+
+    private func stepLayoutHistory(undo: Bool, controller: WMController) {
+        let niri = controller.niriLayoutHandler
+        guard let workspaceId = niri.layoutHistoryWorkspaceId() else { return }
+        if controller.workspaceManager.activeLayoutKind(for: workspaceId) == .dwindle {
+            controller.dwindleLayoutHandler.stepLayoutHistory(undo ? .undo : .redo, in: workspaceId)
+        } else {
+            niri.stepLayoutHistory(undo ? .undo : .redo, in: workspaceId)
+        }
+    }
+
+    private func niriResizeChange(grow: Bool, controller: WMController) -> NiriSizeChange {
+        .adjustProportion(CGFloat(controller.settings.niri.resizeStepPercent) * (grow ? 1 : -1))
     }
 
     func perform(_ action: DwindleAction, controller: WMController) -> ExternalCommandResult {
@@ -195,6 +287,8 @@ extension CommandHandler {
             controller.dwindleLayoutHandler.resizeAlongAxisInDwindle(orientation: orientation, grow: grow)
         case let .resizeFocusedWindow(grow):
             controller.dwindleLayoutHandler.resizeFocusedWindowInDwindle(grow: grow)
+        case let .resizeInDirection(direction):
+            controller.dwindleLayoutHandler.resizeInDirectionInDwindle(direction: direction)
         case let .preselect(direction):
             controller.dwindleLayoutHandler.preselectInDwindle(direction: direction)
         case .preselectClear:
@@ -214,6 +308,23 @@ extension CommandHandler {
         }
     }
 
+    func perform(_ action: IPCMediaCommand, controller: WMController) {
+        switch action {
+        case .volumeUp:
+            ShellAudio.perform(.change(percent: ShellVolumeCommand.step), appVolumes: controller.appVolumeMixer)
+        case .volumeDown:
+            ShellAudio.perform(.change(percent: -ShellVolumeCommand.step), appVolumes: controller.appVolumeMixer)
+        case .volumeMute:
+            ShellAudio.perform(.toggleMute, appVolumes: controller.appVolumeMixer)
+        case .playPause:
+            controller.mediaController.perform(.toggle)
+        case .next:
+            controller.mediaController.perform(.next)
+        case .previous:
+            controller.mediaController.perform(.previous)
+        }
+    }
+
     func perform(_ action: IPCPresentationCommand, controller: WMController) -> ExternalCommandResult {
         switch action {
         case .workspaceBar:
@@ -230,5 +341,9 @@ extension CommandHandler {
             controller.toggleSystemStats()
         }
         return .executed
+    }
+
+    func toggleColumnTabbedInNiri() {
+        controller?.niriLayoutHandler.toggleColumnTabbed(target: .focused)
     }
 }

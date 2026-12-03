@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 extension IPCFullscreenCommand {
     func actionDisplayName() -> LocalizedStringResource {
         switch self {
         case .managed: LocalizedStringResource(
-                "command.fullscreen.toggle", defaultValue: "Toggle Fullscreen", table: "Commands", bundle: .omniWM
+                "command.fullscreen.toggle", defaultValue: "Toggle OmniWM Fullscreen", table: "Commands",
+                bundle: .omniWM
             )
         case .native: LocalizedStringResource(
                 "command.fullscreen.toggleNative", defaultValue: "Toggle Native Fullscreen", table: "Commands",

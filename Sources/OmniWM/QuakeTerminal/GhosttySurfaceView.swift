@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import GhosttyKit
@@ -14,8 +14,8 @@ final class GhosttySurfaceCallbackContext {
         self.controller = controller
     }
 
-    static func installCloseCallback(in runtimeConfig: inout ghostty_runtime_config_s) {
-        runtimeConfig.close_surface_cb = { userdata, processAlive in
+    static var closeCallback: ghostty_runtime_close_surface_cb {
+        { userdata, processAlive in
             guard let userdata else { return }
             let context = Unmanaged<GhosttySurfaceCallbackContext>.fromOpaque(userdata).takeUnretainedValue()
             DispatchQueue.main.async {
@@ -52,6 +52,8 @@ final class GhosttySurfaceView: NSView {
         windowInteraction.isInteracting
     }
 
+    let keepsCommandOutput: Bool
+    var onCommandExit: (@MainActor () -> Void)?
     private var pendingProtectedClipboardRequests: [GhosttyProtectedClipboardRequest] = []
     var onFrameChanged: ((NSRect) -> Void)?
 
@@ -63,7 +65,12 @@ final class GhosttySurfaceView: NSView {
         false
     }
 
-    init(ghosttyApp: ghostty_app_t, callbackContext: GhosttySurfaceCallbackContext) {
+    init(
+        ghosttyApp: ghostty_app_t,
+        callbackContext: GhosttySurfaceCallbackContext,
+        launch: LauncherLaunchRequest? = nil
+    ) {
+        keepsCommandOutput = launch != nil
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
 
         callbackContext.view = self
@@ -79,7 +86,12 @@ final class GhosttySurfaceView: NSView {
         config.scale_factor = Double(initialScale)
         config.userdata = retainedContext.toOpaque()
 
-        guard let surface = ghostty_surface_new(ghosttyApp, &config) else {
+        let surface = if let launch {
+            Self.makeLaunchSurface(app: ghosttyApp, config: &config, launch: launch)
+        } else {
+            ghostty_surface_new(ghosttyApp, &config)
+        }
+        guard let surface else {
             Log.terminal.error("Failed to create surface")
             retainedContext.release()
             return
@@ -102,15 +114,15 @@ final class GhosttySurfaceView: NSView {
         occlusionHandlerForTests: @escaping (Bool) -> Void,
         displayHooksForTests: GhosttySurfaceDisplayTestHooks? = nil
     ) {
+        keepsCommandOutput = false
         self.occlusionHandlerForTests = occlusionHandlerForTests
         self.displayHooksForTests = displayHooksForTests
         super.init(frame: .zero)
         updateSurfaceOcclusion()
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
+        nil
     }
 
     isolated deinit {

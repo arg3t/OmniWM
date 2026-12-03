@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -107,6 +107,16 @@ extension AXFrameApplyResult {
             requestId: requestId,
             traceRequestId: traceRequestId,
             lane: .park
+        )
+    }
+
+    func recordParkTerminalFailure(_ failureReason: AXFrameWriteFailureReason, retriesRemaining: Int) {
+        guard FrameApplyTrace.shared.isActive else { return }
+        FrameApplyTrace.recordEvent(
+            pid: pid, windowId: windowId,
+            outcome: "outcome=ax-park-terminal/\(failureReason.traceDescription) remaining=\(retriesRemaining)",
+            target: targetFrame, observed: writeResult.observedFrame,
+            requestId: requestId, traceRequestId: traceRequestId, lane: .park
         )
     }
 

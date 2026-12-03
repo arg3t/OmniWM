@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -31,6 +31,11 @@ extension WorkspaceManager {
         let changedPIDs = hiddenAppPIDs.symmetricDifference(pids)
         guard !changedPIDs.isEmpty else { return [] }
         let entries = allEntries()
+        if scriptGeometryObserver != nil {
+            for entry in entries where changedPIDs.contains(entry.pid) {
+                invalidateScriptWindowGeometry(entry.token.windowId)
+            }
+        }
         let affectedWorkspaceIds = Set(
             entries.lazy
                 .filter { changedPIDs.contains($0.pid) }

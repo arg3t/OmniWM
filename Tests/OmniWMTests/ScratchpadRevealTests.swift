@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Foundation
@@ -66,6 +66,44 @@ final class ScratchpadRevealTests: XCTestCase {
         XCTAssertNil(fixture.controller.workspaceManager.hiddenState(for: token))
         XCTAssertEqual(fixture.controller.workspaceManager.manualLayoutOverride(for: token), .forceTile)
         XCTAssertEqual(fixture.controller.workspaceManager.workspace(for: token), fixture.workspaceId)
+    }
+
+    func testFullRescanConfirmsScratchpadUnassignInAppKitCoordinates() throws {
+        let monitor = try XCTUnwrap(Monitor.current().first(where: \.isMain))
+        let fixture = try makeFixture(monitor: monitor)
+        let controller = fixture.controller
+        let manager = controller.workspaceManager
+        let refresh = controller.layoutRefreshController
+        defer { refresh.resetState() }
+        let token = addFloatingWindow(pid: 971_023, windowId: 971_123, to: fixture)
+        XCTAssertEqual(assign(token, to: 2, in: fixture), .executed)
+        XCTAssertEqual(controller.unassignScratchpadWindows([token], on: monitor.id), .executed)
+        XCTAssertNotNil(refresh.pendingRevealTransactionId(forWindowId: token.windowId))
+
+        let display = monitor.frame
+        let frame = CGRect(
+            x: display.minX + display.width / 4, y: display.minY + display.height / 8,
+            width: display.width / 4, height: display.height / 4
+        )
+        let windowServerFrame = ScreenCoordinateSpace.toWindowServer(rect: frame)
+        let appKitFrame = ScreenCoordinateSpace.toAppKit(rect: windowServerFrame)
+        XCTAssertNotEqual(windowServerFrame, appKitFrame)
+        let entry = try XCTUnwrap(manager.entry(for: token))
+        var seenKeys: Set<WindowToken> = []
+        refresh.preserveScratchpadHiddenWindowsDuringFullRescan(
+            [entry],
+            windowServerInfoByWindowId: [
+                token.windowId: WindowServerInfo(
+                    id: UInt32(token.windowId), pid: token.pid, level: 0, frame: windowServerFrame
+                )
+            ],
+            seenKeys: &seenKeys
+        )
+
+        XCTAssertEqual(seenKeys, [token])
+        XCTAssertNil(manager.scratchpadIndex(for: token))
+        XCTAssertNil(manager.hiddenState(for: token))
+        XCTAssertEqual(controller.axManager.lastAppliedFrame(for: token.windowId), appKitFrame)
     }
 
     func testUnassignAllReleasesEveryHiddenMember() throws {
@@ -138,6 +176,31 @@ final class ScratchpadRevealTests: XCTestCase {
         }
     }
 
+    func testShellScratchpadMoveRequestTogglesItsScratchpad() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 971_031, windowId: 971_131, to: fixture)
+        XCTAssertEqual(assign(token, to: 3, in: fixture), .executed)
+        let manager = fixture.controller.workspaceBarManager
+        manager.setup(controller: fixture.controller, settings: fixture.controller.settings)
+        defer { manager.cleanup() }
+        manager.apply([DesiredBarSurface(
+            monitor: fixture.monitor,
+            visible: true,
+            snapshot: WorkspaceBarSnapshot(
+                projection: WorkspaceBarProjection(items: [], scratchpads: []),
+                backgroundOpacity: 0.5,
+                barHeight: 24
+            )
+        )])
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+
+        manager.performShellRequest(
+            .moveFocusedWindow(target: "scratchpad 3"),
+            origin: ShellCommandOrigin(monitor: fixture.monitor.id)
+        )
+        XCTAssertEqual(fixture.controller.workspaceManager.revealedScratchpadIndex(), 3)
+    }
+
     func testAssigningToAnotherSlotMovesTheWindow() throws {
         let fixture = try makeFixture()
         let token = addFloatingWindow(pid: 971_021, windowId: 971_121, to: fixture)
@@ -153,6 +216,9 @@ final class ScratchpadRevealTests: XCTestCase {
         let fixture = try makeFixture()
 
         XCTAssertEqual(fixture.controller.toggleScratchpad(9), .notFound)
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+        let router = IPCCommandRouter(controller: fixture.controller, sessionToken: "test")
+        XCTAssertEqual(router.handle(.init(.scratchpad(.toggle(index: 1)))), .notFound)
         XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
     }
 
@@ -190,6 +256,80 @@ final class ScratchpadRevealTests: XCTestCase {
             fixture.controller.workspaceManager.hiddenState(for: token)?.isScratchpad,
             true
         )
+    }
+
+    func testReleasingTheLastRevealedMemberClearsTheReveal() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 972_021, windowId: 972_121, to: fixture)
+        XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        try completeReveal(token, in: fixture)
+
+        XCTAssertEqual(fixture.controller.unassignScratchpadWindows([token], on: fixture.monitor.id), .executed)
+
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .notFound)
+    }
+
+    func testMovingTheLastRevealedMemberToAnotherSlotClearsTheReveal() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 972_022, windowId: 972_122, to: fixture)
+        XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        try completeReveal(token, in: fixture)
+
+        XCTAssertEqual(
+            fixture.controller.assignWindowToScratchpad(token, to: 4, preferredMonitor: fixture.monitor),
+            .executed
+        )
+
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+        XCTAssertEqual(fixture.controller.workspaceManager.hiddenState(for: token)?.isScratchpad, true)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .notFound)
+    }
+
+    func testDestroyingTheLastRevealedMemberClearsTheReveal() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 972_023, windowId: 972_123, to: fixture)
+        XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        try completeReveal(token, in: fixture)
+
+        fixture.controller.axEventHandler.handleRemoved(token: token)
+
+        XCTAssertNil(fixture.controller.workspaceManager.entry(for: token))
+        XCTAssertTrue(fixture.controller.workspaceManager.scratchpadMembers(in: 1).isEmpty)
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+    }
+
+    func testDestroyingTheLastMemberWhileItsRevealIsPendingClearsTheReveal() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 972_031, windowId: 972_131, to: fixture)
+        XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        XCTAssertNotNil(
+            fixture.controller.layoutRefreshController.pendingRevealTransactionId(forWindowId: token.windowId)
+        )
+
+        fixture.controller.axEventHandler.handleRemoved(token: token)
+
+        XCTAssertNil(fixture.controller.layoutRefreshController.pendingRevealTransactionId(forWindowId: token.windowId))
+        XCTAssertTrue(fixture.controller.workspaceManager.scratchpadMembers(in: 1).isEmpty)
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
+    }
+
+    func testAppQuitOfTheLastRevealedMemberClearsTheReveal() throws {
+        let fixture = try makeFixture()
+        let token = addFloatingWindow(pid: 972_024, windowId: 972_124, to: fixture)
+        XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        try completeReveal(token, in: fixture)
+
+        fixture.controller.axEventHandler.handleAppTerminated(pid: token.pid)
+
+        XCTAssertNil(fixture.controller.workspaceManager.entry(for: token))
+        XCTAssertTrue(fixture.controller.workspaceManager.scratchpadMembers(in: 1).isEmpty)
+        XCTAssertNil(fixture.controller.workspaceManager.revealedScratchpadIndex())
     }
 
     func testBarToggleOffDoesNotRequestUnhideForHiddenMember() throws {
@@ -347,6 +487,121 @@ final class ScratchpadRevealTests: XCTestCase {
 
         XCTAssertEqual(fixture.focusRecorder.focusedWindowIds, [UInt32(first.windowId)])
         XCTAssertNil(fixture.controller.intentLedger.activeManagedRequest)
+    }
+
+    func testStackingAdvancesWhenFrontmostLagsActivationNotification() throws {
+        let fixture = try makeFixture()
+        let first = addFloatingWindow(pid: 971_091, windowId: 971_191, to: fixture)
+        let second = addFloatingWindow(pid: 971_092, windowId: 971_192, to: fixture)
+        for token in [first, second] {
+            XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        }
+        fixture.focusRecorder.frontmostPID = 971_999
+        fixture.focusRecorder.reset()
+
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        try completeReveal(first, in: fixture)
+        try completeReveal(second, in: fixture, completeFronting: false)
+        XCTAssertEqual(fixture.focusRecorder.focusedWindowIds, [UInt32(first.windowId)])
+
+        fixture.focusRecorder.frontmostPID = 971_999
+        fixture.controller.scratchpadStacking.noteScratchpadStackingAppActivation(
+            pid: first.pid,
+            source: .workspaceDidActivateApplication
+        )
+        XCTAssertEqual(fixture.focusRecorder.focusedWindowIds, [UInt32(first.windowId)])
+
+        fixture.focusRecorder.frontmostPID = first.pid
+        try confirmScratchpadFrontingStage(first, source: .focusedWindowChanged, in: fixture)
+
+        XCTAssertEqual(
+            fixture.focusRecorder.focusedWindowIds,
+            [UInt32(first.windowId), UInt32(second.windowId)]
+        )
+    }
+
+    func testRevealStacksMembersByFocusRecencyAndFocusesTheLastUsedMember() throws {
+        let fixture = try makeFixture()
+        let manager = fixture.controller.workspaceManager
+        let first = addFloatingWindow(pid: 971_093, windowId: 971_193, to: fixture)
+        let second = addFloatingWindow(pid: 971_094, windowId: 971_194, to: fixture)
+        let third = addFloatingWindow(pid: 971_095, windowId: 971_195, to: fixture)
+        for token in [first, second, third] {
+            XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        }
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        for token in [first, second, third] {
+            try completeReveal(token, in: fixture)
+        }
+        XCTAssertTrue(manager.setManagedFocus(first, in: fixture.workspaceId, onMonitor: fixture.monitor.id))
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        _ = manager.cancelCurrentManagedFocusRequest()
+        fixture.focusRecorder.reset()
+
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        for token in [first, second, third] {
+            try completeReveal(token, in: fixture)
+        }
+
+        XCTAssertEqual(
+            fixture.focusRecorder.focusedWindowIds,
+            [second, third, first].map { UInt32($0.windowId) }
+        )
+    }
+
+    func testRehomeRestacksMembersByFocusRecencyWhenAnotherWindowHasFocus() throws {
+        let fixture = try makeFixture()
+        let manager = fixture.controller.workspaceManager
+        let first = addFloatingWindow(pid: 971_096, windowId: 971_196, to: fixture)
+        let second = addFloatingWindow(pid: 971_097, windowId: 971_197, to: fixture)
+        let third = addFloatingWindow(pid: 971_098, windowId: 971_198, to: fixture)
+        let workspaceFocus = addFloatingWindow(pid: 971_099, windowId: 971_199, to: fixture)
+        for token in [first, second, third] {
+            XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
+        }
+        XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
+        for token in [first, second, third] {
+            try completeReveal(token, in: fixture)
+        }
+        for token in [first, workspaceFocus] {
+            XCTAssertTrue(manager.setManagedFocus(token, in: fixture.workspaceId, onMonitor: fixture.monitor.id))
+        }
+
+        let secondWorkspace = try XCTUnwrap(manager.workspaceId(for: "2", createIfMissing: true))
+        fixture.controller.reassignManagedWindow(workspaceFocus, to: secondWorkspace)
+        _ = manager.focusWorkspace(named: "2")
+        fixture.controller.scratchpadStacking.rehomeRevealedScratchpad(activeWorkspaceIds: [secondWorkspace])
+        fixture.focusRecorder.reset()
+
+        fixture.controller.focusWindow(workspaceFocus)
+        fixture.controller.scratchpadStacking.resumeRehomedScratchpadStackingAfterFocusHandoff()
+        try completeScratchpadFronting(in: fixture)
+
+        XCTAssertEqual(
+            fixture.focusRecorder.focusedWindowIds,
+            [workspaceFocus, second, third, first].map { UInt32($0.windowId) }
+        )
+    }
+
+    func testStackingOrderKeepsNeverFocusedMembersFirstAndThePreferredMemberLast() throws {
+        let fixture = try makeFixture()
+        let manager = fixture.controller.workspaceManager
+        let neverFocused = [971_291, 971_292].map { addFloatingWindow(pid: 971_191, windowId: $0, to: fixture) }
+        let usedEarlier = addFloatingWindow(pid: 971_192, windowId: 971_293, to: fixture)
+        let usedLast = addFloatingWindow(pid: 971_193, windowId: 971_294, to: fixture)
+        for token in [usedEarlier, usedLast] {
+            XCTAssertTrue(manager.setManagedFocus(token, in: fixture.workspaceId, onMonitor: fixture.monitor.id))
+        }
+        let members = [usedLast, neverFocused[0], usedEarlier, neverFocused[1]]
+
+        XCTAssertEqual(
+            manager.scratchpadStackingOrder(members, preferring: nil),
+            neverFocused + [usedEarlier, usedLast]
+        )
+        XCTAssertEqual(
+            manager.scratchpadStackingOrder(members, preferring: usedEarlier),
+            neverFocused + [usedLast, usedEarlier]
+        )
     }
 
     func testStackingContinuationAbortsForSameAppDifferentWindowFocus() throws {
@@ -566,6 +821,7 @@ final class ScratchpadRevealTests: XCTestCase {
         for token in [first, second] {
             XCTAssertEqual(assign(token, to: 1, in: fixture), .executed)
         }
+        fixture.controller.layoutRefreshController.resetState()
         fixture.focusRecorder.reset()
         XCTAssertEqual(fixture.controller.toggleScratchpad(1), .executed)
         try completeReveal(first, in: fixture)
@@ -590,7 +846,7 @@ final class ScratchpadRevealTests: XCTestCase {
         )
         XCTAssertEqual(group.members.count, 2)
         XCTAssertEqual(group.activeToken, active)
-        let blocker = blockLayoutRefresh(fixture)
+        let blocker = try blockLayoutRefresh(fixture)
         defer { unblockLayoutRefresh(fixture, blocker: blocker) }
 
         XCTAssertNil(fixture.controller.focusWindow(inactive))
@@ -1329,20 +1585,16 @@ final class ScratchpadRevealTests: XCTestCase {
         XCTAssertEqual(fixture.controller.workspaceManager.scratchpadIndex(for: fullscreen), 5)
     }
 
-    func testReturningScratchpadMemberToNiriReleasesOnlyThatMember() throws {
-        try verifyReturningScratchpadMemberToLayout(.niri)
+    func testReturningScratchpadMemberToEitherLayoutReleasesOnlyThatMember() throws {
+        for dwindle in [false, true] {
+            try verifyReturningScratchpadMemberToLayout(dwindle ? .dwindle : .niri)
+        }
     }
 
-    func testReturningScratchpadMemberToDwindleReleasesOnlyThatMember() throws {
-        try verifyReturningScratchpadMemberToLayout(.dwindle)
-    }
-
-    func testReturningLastRevealedScratchpadMemberToTilingClearsRevealedSlot() throws {
-        try verifyReturningLastScratchpadMemberToTiling(parkBeforeTransition: false)
-    }
-
-    func testDeferredTilingTransitionAfterParkingClearsScratchpadHiding() throws {
-        try verifyReturningLastScratchpadMemberToTiling(parkBeforeTransition: true)
+    func testReturningLastScratchpadMemberClearsRevealedSlotBeforeOrAfterParking() throws {
+        for parked in [false, true] {
+            try verifyReturningLastScratchpadMemberToTiling(parkBeforeTransition: parked)
+        }
     }
 
     private func verifyReturningScratchpadMemberToLayout(_ layout: LayoutType) throws {
@@ -1473,7 +1725,7 @@ final class ScratchpadRevealTests: XCTestCase {
         }
     }
 
-    private func makeFixture() throws -> Fixture {
+    private func makeFixture(monitor testMonitor: Monitor? = nil) throws -> Fixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OmniWMScratchpadRevealTests-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -1506,7 +1758,7 @@ final class ScratchpadRevealTests: XCTestCase {
         )
         controller.scheduleScratchpadStackingContinuation = { $0() }
         controller.axEventHandler.frontmostApplicationPIDProvider = { focusRecorder.frontmostPID }
-        let monitor = Monitor(
+        let monitor = testMonitor ?? Monitor(
             id: .init(displayId: 971_901),
             displayId: 971_901,
             frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
@@ -1569,29 +1821,15 @@ final class ScratchpadRevealTests: XCTestCase {
         )
     }
 
-    private func blockLayoutRefresh(_ fixture: Fixture) -> Task<Void, Never> {
-        let blocker = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-        fixture.controller.layoutRefreshController.layoutState.activeRefreshTask = blocker
-        fixture.controller.layoutRefreshController.layoutState.activeRefresh = .init(
-            kind: .immediateRelayout,
-            reason: .layoutCommand,
-            affectedWorkspaceIds: [fixture.workspaceId]
-        )
-        return blocker
+    private func blockLayoutRefresh(_ fixture: Fixture) throws -> Task<Void, Never> {
+        try LayoutRefreshTestSupport.block(fixture.controller, in: fixture.workspaceId, reason: .layoutCommand)
     }
 
     private func unblockLayoutRefresh(
         _ fixture: Fixture,
         blocker: Task<Void, Never>
     ) {
-        blocker.cancel()
-        fixture.controller.layoutRefreshController.layoutState.activeRefreshTask = nil
-        fixture.controller.layoutRefreshController.layoutState.activeRefresh = nil
-        fixture.controller.layoutRefreshController.layoutState.pendingRefresh = nil
+        LayoutRefreshTestSupport.unblock(fixture.controller, blocker: blocker)
     }
 
     private func assign(
@@ -1619,6 +1857,7 @@ final class ScratchpadRevealTests: XCTestCase {
         completeFronting: Bool = true
     ) throws {
         let entry = try XCTUnwrap(fixture.controller.workspaceManager.entry(for: token))
+        let reference = try XCTUnwrap(entry.axRef)
         let transactionId = try explicitTransactionId ?? XCTUnwrap(
             fixture.controller.layoutRefreshController.pendingRevealTransactionId(forWindowId: token.windowId)
         )
@@ -1627,7 +1866,7 @@ final class ScratchpadRevealTests: XCTestCase {
             with: AXFrameApplyResult(
                 pid: entry.pid,
                 windowId: entry.windowId,
-                expectedWindow: entry.axRef,
+                expectedWindow: reference,
                 targetFrame: targetFrame,
                 currentFrameHint: nil,
                 writeResult: AXFrameWriteResult(
@@ -1663,10 +1902,12 @@ final class ScratchpadRevealTests: XCTestCase {
     }
 
     private func completeScratchpadFronting(in fixture: Fixture) throws {
-        for _ in 0 ..< 32 {
-            guard let request = fixture.controller.intentLedger.activeManagedRequest else { return }
+        var awaitingActivation = Set(fixture.controller.workspaceManager.allEntries().map(\.token))
+        while let request = fixture.controller.intentLedger.activeManagedRequest {
+            guard awaitingActivation.remove(request.token) != nil else {
+                return XCTFail("Scratchpad fronting asked for \(request.token) again after its activation")
+            }
             try confirmScratchpadFrontingStage(request.token, in: fixture)
         }
-        XCTFail("Scratchpad fronting did not settle")
     }
 }

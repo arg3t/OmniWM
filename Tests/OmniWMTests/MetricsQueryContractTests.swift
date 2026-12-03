@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -26,10 +26,7 @@ final class MetricsQueryContractTests: XCTestCase {
     }
 
     func testCompletionsOfferTheMetricsQuery() {
-        for shell in CLIShell.allCases {
-            let script = CLICompletionGenerator.script(for: shell)
-            XCTAssertTrue(script.contains("metrics"), "\(shell) completions should offer the metrics query")
-        }
+        XCTAssertTrue(CLICompletionSelector.suggestions(words: ["omniwmctl", "query", ""]).contains("metrics"))
     }
 
     func testMetricsResultRoundTripsOnTheWire() throws {
@@ -87,7 +84,7 @@ final class MetricsQueryContractTests: XCTestCase {
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: encoded) as? [String: Any]
         )
-        XCTAssertEqual(object["version"] as? Int, 17)
+        XCTAssertEqual(object["version"] as? Int, OmniWMIPCProtocol.version)
         let resultObject = try XCTUnwrap(object["result"] as? [String: Any])
         XCTAssertEqual(resultObject["kind"] as? String, "metrics")
 
@@ -105,7 +102,7 @@ final class MetricsQueryContractTests: XCTestCase {
         XCTAssertEqual(appleSilicon.nanoseconds(fromMachTicks: 3), 125)
         XCTAssertEqual(appleSilicon.nanoseconds(fromMachTicks: 7), 291)
         XCTAssertEqual(appleSilicon.nanoseconds(fromMachTicks: .max), .max)
-        XCTAssertEqual(appleSilicon.seconds(fromMachTicks: 24_000_000), 1, accuracy: 0.000_001)
+        XCTAssertEqual(appleSilicon.seconds(fromMachTicks: 24_000_000), 1)
 
         let identity = MachTimebase(numerator: 1, denominator: 1)
         XCTAssertEqual(identity.nanoseconds(fromMachTicks: 41), 41)
@@ -234,7 +231,7 @@ final class MetricsQueryContractTests: XCTestCase {
         XCTAssertEqual(metrics.longTimestampGapCount, 1)
         XCTAssertEqual(metrics.workExceededNominalPeriodCount, 1)
         XCTAssertEqual(metrics.completionPastTargetCount, 2)
-        XCTAssertEqual(metrics.timingAnomalyFraction, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(metrics.timingAnomalyFraction, 0.2)
         XCTAssertEqual(metrics.meanWorkMicros, 2_900)
         XCTAssertEqual(metrics.maxWorkMicros, 20_000)
         XCTAssertEqual(metrics.maxIntervalMicros, 25_000)

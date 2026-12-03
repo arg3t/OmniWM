@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -38,7 +38,20 @@ extension NiriLayoutEngine {
         column.isTabbed ? renderStyle.tabIndicatorWidth : 0
     }
 
-    private func applyColumnWidth(
+    func isViewportAnchor(
+        _ column: NiriContainer,
+        in workspaceId: WorkspaceDescriptor.ID,
+        state: ViewportState
+    ) -> Bool {
+        if let selectedId = state.selectedNodeId,
+           column.windowNodes.contains(where: { $0.id == selectedId })
+        {
+            return true
+        }
+        return columnIndex(of: column, in: workspaceId) == state.activeColumnIndex
+    }
+
+    func applyColumnWidth(
         _ column: NiriContainer,
         width newWidth: ProportionalSize,
         presetIndex: Int?,
@@ -64,11 +77,12 @@ extension NiriLayoutEngine {
         column.animateWidthTo(
             newWidth: targetPixels,
             clock: animationClock,
-            config: windowMovementAnimationConfig,
+            config: context.motion.scaled(windowMovementAnimationConfig),
             displayRefreshRate: displayRefreshRate(in: context.workspaceId),
             animated: context.motion.animationsEnabled
         )
 
+        guard isViewportAnchor(column, in: context.workspaceId, state: state) else { return }
         if context.orientation == .horizontal {
             ensureContainerSelectionVisible(column, context: context, state: &state)
         }
@@ -101,13 +115,20 @@ extension NiriLayoutEngine {
         column.isFullHeight = false
         column.savedHeight = nil
         column.hasManualSingleWindowHeightOverride = true
-        column.cachedHeight = column.resolvedHeightPixels(
-            newHeight,
-            availableSpan: context.workingFrame.height,
-            gaps: context.gaps
+        column.animateHeightTo(
+            newHeight: column.resolvedHeightPixels(
+                newHeight,
+                availableSpan: context.workingFrame.height,
+                gaps: context.gaps
+            ),
+            clock: animationClock,
+            config: context.motion.scaled(windowMovementAnimationConfig),
+            displayRefreshRate: displayRefreshRate(in: context.workspaceId),
+            animated: context.motion.animationsEnabled
         )
 
         let verticalContext = context.oriented(.vertical)
+        guard isViewportAnchor(column, in: context.workspaceId, state: state) else { return }
         ensureContainerSelectionVisible(column, context: verticalContext, state: &state)
         recoverSettledCoverage(context: verticalContext, state: &state)
     }
@@ -130,9 +151,7 @@ extension NiriLayoutEngine {
             gaps: context.gaps
         )
 
-        let currentSpec = column.isFullHeight ? ProportionalSize.proportion(1) : column.height
         let newHeight = NiriSizeChange(presetContainerPrimarySpans[nextIndex]).primarySpanSpec(
-            currentSpec: currentSpec,
             currentPixels: currentHeight,
             axisSpan: context.workingFrame.height,
             gaps: context.gaps
@@ -148,7 +167,8 @@ extension NiriLayoutEngine {
     private func toggleFullHeight(
         _ column: NiriContainer,
         context: NiriInteractionContext,
-        state: inout ViewportState
+        state: inout ViewportState,
+        restore: NiriFullSpanViewportRestore?
     ) {
         resolvePrimaryContainerSpans(
             in: context.workspaceId,
@@ -158,42 +178,47 @@ extension NiriLayoutEngine {
         )
         let containers = columns(in: context.workspaceId)
         let activeIndex = state.activeColumnIndex.clamped(to: 0 ... max(0, containers.count - 1))
-        let previousActivePosition = state.containerPosition(
-            at: activeIndex,
-            containers: containers,
-            gap: context.gaps,
-            sizeKeyPath: \.cachedHeight
-        )
+        func activePosition(in viewport: borrowing ViewportState) -> CGFloat {
+            viewport.containerPosition(
+                at: activeIndex, containers: containers, gap: context.gaps, sizeKeyPath: \.settledHeight
+            )
+        }
+        let previousActivePosition = activePosition(in: state)
         let previousHeight = column.currentHeightForSizing(
             workingAreaHeight: context.workingFrame.height,
             gaps: context.gaps
         )
         cancelInteractiveResize(for: column, in: context.workspaceId)
         let effectiveHeight = column.toggleFullHeightSpec()
-        column.cachedHeight = column.resolvedHeightPixels(
+        let newHeight = column.resolvedHeightPixels(
             effectiveHeight,
             availableSpan: context.workingFrame.height,
             gaps: context.gaps
         )
 
-        guard abs(column.cachedHeight - previousHeight) > 0.001 else { return }
+        guard abs(newHeight - previousHeight) > 0.001 else { return }
+        column.animateHeightTo(
+            newHeight: newHeight,
+            clock: animationClock,
+            config: context.motion.scaled(windowMovementAnimationConfig),
+            displayRefreshRate: displayRefreshRate(in: context.workspaceId),
+            animated: context.motion.animationsEnabled
+        )
 
+        guard isViewportAnchor(column, in: context.workspaceId, state: state) else { return }
+        if let restore, restoreFullSpanViewport(restore, for: column, context: context, state: &state) {
+            return
+        }
         let settings = effectiveSettings(in: context.workspaceId)
-        let verticalContext = context.oriented(.vertical)
         if settings.centerFocusedColumn == .always
             || (settings.alwaysCenterSingleColumn && containers.count == 1)
         {
-            ensureContainerSelectionVisible(column, context: verticalContext, state: &state)
+            ensureContainerSelectionVisible(column, context: context, state: &state)
         } else {
-            let currentActivePosition = state.containerPosition(
-                at: activeIndex,
-                containers: containers,
-                gap: context.gaps,
-                sizeKeyPath: \.cachedHeight
-            )
+            let currentActivePosition = activePosition(in: state)
             state.rebaseOffset(by: previousActivePosition - currentActivePosition)
         }
-        recoverSettledCoverage(context: verticalContext, state: &state)
+        recoverSettledCoverage(context: context, state: &state)
     }
 
     func toggleContainerPrimarySpan(
@@ -204,6 +229,7 @@ extension NiriLayoutEngine {
     ) {
         assertSanctionedMutation()
         guard !presetContainerPrimarySpans.isEmpty else { return }
+        beginManualPrimarySpanResize(column, in: context.workspaceId, orientation: context.orientation)
         if context.orientation == .vertical {
             toggleContainerHeight(
                 column,
@@ -228,9 +254,7 @@ extension NiriLayoutEngine {
             context: context
         )
 
-        let currentSpec = column.isFullWidth ? ProportionalSize.proportion(1) : column.width
         let newWidth = NiriSizeChange(presetContainerPrimarySpans[nextIdx]).primarySpanSpec(
-            currentSpec: currentSpec,
             currentPixels: previousWidth,
             axisSpan: context.workingFrame.width,
             gaps: context.gaps
@@ -243,6 +267,23 @@ extension NiriLayoutEngine {
             context: context,
             state: &state
         )
+    }
+
+    func setContainerPrimarySpan(
+        _ column: NiriContainer,
+        to span: ProportionalSize,
+        presetIndex: Int?,
+        context: NiriInteractionContext,
+        state: inout ViewportState
+    ) {
+        assertSanctionedMutation()
+        beginManualPrimarySpanResize(column, in: context.workspaceId, orientation: context.orientation)
+        switch context.orientation {
+        case .horizontal:
+            applyColumnWidth(column, width: span, presetIndex: presetIndex, context: context, state: &state)
+        case .vertical:
+            applyContainerHeight(column, height: span, context: context, state: &state)
+        }
     }
 
     private func nextContainerWidthPresetIndex(
@@ -307,61 +348,62 @@ extension NiriLayoutEngine {
         state: inout ViewportState
     ) {
         assertSanctionedMutation()
-        if context.orientation == .vertical {
-            let previousHeight = column.currentHeightForSizing(
-                workingAreaHeight: context.workingFrame.height,
-                gaps: context.gaps
+        beginManualPrimarySpanResize(column, in: context.workspaceId, orientation: context.orientation)
+        let horizontal = context.orientation == .horizontal
+        let currentSpec = horizontal
+            ? (column.isFullWidth ? .proportion(1) : column.width)
+            : (column.isFullHeight ? .proportion(1) : column.height)
+        let axisSpan = horizontal ? context.workingFrame.width : context.workingFrame.height
+        let contentInset = horizontal ? tabContentInset(for: column) : 0
+        let currentPixels: CGFloat
+        if case .adjustProportion = change, currentSpec.isProportion {
+            currentPixels = column.resolvedPrimarySpan(
+                currentSpec,
+                orientation: context.orientation,
+                availableSpace: axisSpan,
+                gaps: context.gaps,
+                contentInset: contentInset,
+                applyingPackingHints: false
             )
-            let currentSpec = column.isFullHeight ? ProportionalSize.proportion(1) : column.height
-            let newHeight = change.primarySpanSpec(
-                currentSpec: currentSpec,
-                currentPixels: previousHeight,
-                axisSpan: context.workingFrame.height,
-                gaps: context.gaps
+        } else if horizontal {
+            currentPixels = column.resolvedWidthPixels(
+                currentSpec,
+                availableSpan: axisSpan,
+                gaps: context.gaps,
+                contentInset: contentInset
             )
-            applyContainerHeight(
-                column,
-                height: newHeight,
-                context: context,
-                state: &state
-            )
-            return
+        } else {
+            currentPixels = column.currentHeightForSizing(workingAreaHeight: axisSpan, gaps: context.gaps)
         }
-
-        let currentSpec = column.isFullWidth ? ProportionalSize.proportion(1) : column.width
-        let currentPixels = column.resolvedWidthPixels(
-            currentSpec,
-            availableSpan: context.workingFrame.width,
-            gaps: context.gaps,
-            contentInset: tabContentInset(for: column)
-        )
-        let newWidth = change.primarySpanSpec(
-            currentSpec: currentSpec,
+        let newSpan = change.primarySpanSpec(
             currentPixels: currentPixels,
-            axisSpan: context.workingFrame.width,
+            axisSpan: axisSpan,
             gaps: context.gaps
         )
-
-        applyColumnWidth(
-            column,
-            width: newWidth,
-            presetIndex: nil,
-            context: context,
-            state: &state
-        )
+        if horizontal {
+            applyColumnWidth(column, width: newSpan, presetIndex: nil, context: context, state: &state)
+        } else {
+            applyContainerHeight(column, height: newSpan, context: context, state: &state)
+        }
     }
 
     func toggleContainerFullPrimarySpan(
         _ column: NiriContainer,
         context: NiriInteractionContext,
-        state: inout ViewportState
+        state: inout ViewportState,
+        restoresViewport: Bool = true
     ) {
         assertSanctionedMutation()
+        beginManualPrimarySpanResize(column, in: context.workspaceId, orientation: context.orientation)
+        if !restoresViewport { discardFullSpanViewportRestore(in: context.workspaceId) }
+        let restore = restoresViewport ? prepareFullSpanViewportRestore(for: column, context: context, state: state) :
+            nil
         if context.orientation == .vertical {
             toggleFullHeight(
                 column,
                 context: context,
-                state: &state
+                state: &state,
+                restore: restore
             )
             return
         }
@@ -378,94 +420,21 @@ extension NiriLayoutEngine {
         column.animateWidthTo(
             newWidth: targetPixels,
             clock: animationClock,
-            config: windowMovementAnimationConfig,
+            config: context.motion.scaled(windowMovementAnimationConfig),
             displayRefreshRate: displayRefreshRate(in: context.workspaceId),
             animated: context.motion.animationsEnabled
         )
 
-        if context.orientation == .horizontal {
-            ensureContainerSelectionVisible(column, context: context, state: &state)
-        }
-        recoverSettledCoverage(
-            context: context,
-            state: &state
-        )
-    }
-
-    func expandContainerToAvailablePrimarySpan(
-        _ column: NiriContainer,
-        context: NiriInteractionContext,
-        state: inout ViewportState
-    ) {
-        assertSanctionedMutation()
-        switch context.orientation {
-        case .horizontal:
-            guard !column.isFullWidth else { return }
-        case .vertical:
-            guard !column.isFullHeight else { return }
-        }
-        guard column.windowNodes.allSatisfy({ $0.sizingMode == .normal }) else { return }
-
-        if centerFocusedColumn == .always || context.orientation == .vertical {
-            toggleContainerFullPrimarySpan(
-                column,
-                context: context,
-                state: &state
-            )
+        guard isViewportAnchor(column, in: context.workspaceId, state: state) else { return }
+        if let restore,
+           restoreFullSpanViewport(restore, for: column, context: context, state: &state)
+        {
             return
         }
-
-        var resultingWidth: CGFloat?
-        _ = withProjectedViewport(
-            state: &state,
-            context: context
-        ) { columns, projectedState in
-            guard let plan = NiriColumnExpansionPlan(
-                column: column,
-                columns: columns,
-                state: projectedState,
-                workingFrame: context.workingFrame,
-                gaps: context.gaps
-            ) else { return }
-            resultingWidth = applyColumnExpansion(plan, to: column, context: context, state: &projectedState)
-        }
-        if let resultingWidth {
-            column.cachedWidth = resultingWidth
-        }
-    }
-
-    private func applyColumnExpansion(
-        _ plan: NiriColumnExpansionPlan,
-        to column: NiriContainer,
-        context: NiriInteractionContext,
-        state: inout ViewportState
-    ) -> CGFloat? {
-        if !plan.countedNonActiveColumn {
-            toggleContainerFullPrimarySpan(column, context: context, state: &state)
-            return column.cachedWidth
-        }
-
-        guard let leftmostColX = plan.leftmostColumnX, let activeColX = plan.activeColumnX else { return nil }
-        let targetWidth = (column.cachedWidth + plan.availableWidth).clamped(to: 1 ... NiriSizeChange.maxPixels)
-        applyColumnWidth(
-            column,
-            width: .fixed(targetWidth),
-            presetIndex: nil,
-            context: context,
-            state: &state,
-            recoversSettledCoverage: false
-        )
-        let resultingWidth = column.cachedWidth
-        let targetOffset = leftmostColX - context.gaps - activeColX
-        state.animateToOffset(
-            targetOffset,
-            motion: context.motion,
-            scale: displayScale(in: context.workspaceId)
-        )
+        ensureContainerSelectionVisible(column, context: context, state: &state)
         recoverSettledCoverage(
             context: context,
             state: &state
         )
-        return resultingWidth
     }
 }

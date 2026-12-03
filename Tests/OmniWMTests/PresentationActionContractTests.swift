@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 import Foundation
 @testable import OmniWM
+import OmniWMAutomation
 import OmniWMIPC
 import XCTest
 
@@ -23,6 +24,8 @@ final class PresentationActionContractTests: XCTestCase {
             XCTAssertEqual(spec.title, title)
             XCTAssertEqual(command.displayName, title)
             XCTAssertEqual(command.layoutCompatibility, .shared)
+            XCTAssertEqual(spec.layoutCompatibility, .shared)
+            XCTAssertNotNil(spec.ipcDescriptor)
             XCTAssertEqual(spec.defaultBinding, expected.binding)
             XCTAssertEqual(spec.category, .focus)
             XCTAssertEqual(spec.visibility, .normal)
@@ -31,16 +34,17 @@ final class PresentationActionContractTests: XCTestCase {
     }
 
     func testPresentationRegistrationKeepsInterleavedWorkspaceLayoutOrder() {
-        XCTAssertEqual(Array(ActionCatalog.allSpecs().suffix(6).map(\.id)), [
+        let expectedTail = [
             "toggleWorkspaceBarVisibility", "toggleHiddenBarPanel", "toggleQuakeTerminal",
             "toggleWorkspaceLayout", "toggleOverview", "toggleSystemStats"
-        ])
+        ]
+        XCTAssertEqual(Array(ActionCatalog.allSpecs().suffix(expectedTail.count).map(\.id)), expectedTail)
         XCTAssertEqual(
             ActionCatalog.spec(for: "toggleOverview")?.keywords,
             ["overview", "Toggle Overview", "toggleOverview"]
         )
         XCTAssertEqual(ActionCatalog.spec(for: "toggleHiddenBarPanel")?.keywords, [
-            "hidden bar", "icons", "menu bar", "Toggle Hidden Icons Bar", "toggleHiddenBarPanel"
+            "hidden bar", "icons", "menu bar", "Toggle Hidden Icons Panel", "toggleHiddenBarPanel"
         ])
     }
 
@@ -83,7 +87,7 @@ final class PresentationActionContractTests: XCTestCase {
 
     func testPresentationIPCEncodingAndUnregisteredFallbackAreUnchanged() throws {
         for command in IPCPresentationCommand.allCases {
-            let request = IPCCommandRequest.presentation(command)
+            let request = IPCCommandRequest(.presentation(command))
             let encoded = try JSONEncoder().encode(request)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
             XCTAssertEqual(object["name"] as? String, command.rawValue)
@@ -137,7 +141,7 @@ private struct PresentationExpectation {
                 ipc: .hiddenBar,
                 command: .presentation(.hiddenBar),
                 id: "toggleHiddenBarPanel",
-                title: "Toggle Hidden Icons Bar",
+                title: "Toggle Hidden Icons Panel",
                 binding: .unassigned
             )
         ]

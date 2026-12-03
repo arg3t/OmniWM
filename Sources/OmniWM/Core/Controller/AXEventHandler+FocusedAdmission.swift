@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -111,7 +111,7 @@ extension AXEventHandler {
             return .handled
         }
 
-        trackPreparedCreate(candidate)
+        trackPreparedCreate(candidate, countsAsFocused: true)
         return finishFocusedCreateAdmission(
             candidate, activation: focusedActivation, requestDisposition: requestDisposition,
             verifiedManagedParentToken: verifiedManagedParentToken, controller: controller

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import Carbon
 import Observation
-import SwiftUI
 
 private final class CommandPaletteActionBox: @unchecked Sendable {
     let action: () -> Void
@@ -28,54 +27,30 @@ enum CommandPaletteKeyboardLanguage {
     }
 }
 
-private enum CommandPalettePasteKeyCode {
-    static func current() -> UInt16? {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData)
-        else {
-            return nil
-        }
-        return withExtendedLifetime(source) {
-            let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
-            guard let bytes = CFDataGetBytePtr(data) else { return nil }
-            return bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
-                for keyCode in UInt16(0) ..< 128 {
-                    var deadKeyState: UInt32 = 0
-                    var length = 0
-                    var characters = [UniChar](repeating: 0, count: 4)
-                    let status = characters.withUnsafeMutableBufferPointer { buffer in
-                        guard let baseAddress = buffer.baseAddress else { return OSStatus(paramErr) }
-                        return UCKeyTranslate(
-                            layout,
-                            keyCode,
-                            UInt16(kUCKeyActionDown),
-                            UInt32(cmdKey >> 8),
-                            UInt32(LMGetKbdType()),
-                            OptionBits(kUCKeyTranslateNoDeadKeysBit),
-                            &deadKeyState,
-                            buffer.count,
-                            &length,
-                            baseAddress
-                        )
-                    }
-                    if status == noErr,
-                       String(decoding: characters.prefix(Int(length)), as: UTF16.self).lowercased() == "v"
-                    {
-                        return keyCode
-                    }
-                }
-                return nil
-            }
-        }
-    }
-}
-
 @MainActor
 struct CommandPaletteEnvironment {
+    var confirmLauncherEntryRemoval: (
+        LauncherEntry, Bool, NSWindow?, @escaping @MainActor (Bool) -> Void
+    ) -> Void = {
+        LauncherEntryRemovalPrompt.confirm($0, clearsShortcut: $1, from: $2, completion: $3)
+    }
+
+    var requestWindowMarkName: () -> String? = { CommandPaletteMarkNamePrompt.requestName() }
+    var chooseWindowMarkNameToRemove: ([String]) -> String? = { markNames in
+        CommandPaletteMarkRemovalPrompt.requestName(from: markNames)
+    }
+
+    var quickLook: (
+        [URL], ShellDesktopSource, @escaping ShellDesktopPlatform.PresentationCompletion
+    ) throws -> ShellDesktopPlatform.Presentation = { urls, source, completion in
+        try ShellDesktopPlatform.appKit.quicklook(urls, 1, source, completion)
+    }
+
     var frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
     var runningApplication: (pid_t) -> NSRunningApplication? = { NSRunningApplication(processIdentifier: $0) }
     var ownBundleIdentifier: () -> String? = { Bundle.main.bundleIdentifier }
     var ownProcessIdentifier: () -> pid_t = { NSRunningApplication.current.processIdentifier }
+    var presentationShortcuts: (WMController) -> PresentationShortcuts = { $0.presentationShortcuts() }
     var fetchMenuItems: (pid_t) -> [MenuItemModel] = { MenuAnywhereFetcher().fetchMenuItemsSync(for: $0) }
     var applicationActivationNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter
     var performCommand: (WMController, HotkeyCommand) -> ExternalCommandResult = { controller, command in
@@ -93,7 +68,7 @@ struct CommandPaletteEnvironment {
     }
 
     var restoreCommandFocus: ((CommandPaletteFocusTarget) -> Bool)?
-    var navigateToWindow: (WMController, WindowHandle) -> Void = { controller, handle in
+    var navigateToWindow: @MainActor (WMController, WindowHandle) -> Void = { controller, handle in
         controller.navigateToCommandPaletteWindow(handle)
     }
 
@@ -104,44 +79,13 @@ struct CommandPaletteEnvironment {
         Int,
         @escaping @MainActor (Int, [LauncherSection<LauncherApplicationResult>], [LauncherChip]) -> Void
     ) -> Void = { controller, query, chip, generation, publish in
-        let service = ApplicationCatalogService.shared
-        let settings = controller.settings
-        let publishSnapshot: @MainActor () -> Void = { [weak service] in
-            guard let service, service.hasLoadedCatalog else { return }
-            if query.isEmpty {
-                publish(
-                    generation,
-                    service.browse(
-                        chip: chip,
-                        hiddenSuggestions: settings.launcherHiddenSuggestions,
-                        launchesFor: { settings.launcherLaunches(for: $0) }
-                    ),
-                    service.chips
-                )
-            } else {
-                service.rank(
-                    query: query,
-                    chip: chip,
-                    generation: generation,
-                    language: CommandPaletteKeyboardLanguage.current(),
-                    shortcutTarget: settings.launcherShortcutTarget(for: query),
-                    launchesFor: { settings.launcherLaunches(for: $0) },
-                    publish: { publishedGeneration, sections in
-                        publish(publishedGeneration, sections, service.chips)
-                    }
-                )
-            }
-        }
-        let firstSubmissionForOpening = service.onCatalogChanged == nil
-        service.onCatalogChanged = publishSnapshot
-        service.refreshIfNeeded(refreshMetadata: firstSubmissionForOpening)
-        publishSnapshot()
+        CommandPaletteEnvironment.submitLiveApplicationSearch(
+            controller: controller, query: query, chip: chip, generation: generation, publish: publish
+        )
     }
 
     var stopApplicationSearch: () -> Void = {
-        let service = ApplicationCatalogService.shared
-        service.onCatalogChanged = nil
-        service.cancelRanking()
+        CommandPaletteEnvironment.stopLiveApplicationSearch()
     }
 
     var submitFileSearch: (
@@ -182,7 +126,7 @@ struct CommandPaletteEnvironment {
         controller.workspaceManager.mostRecentlyFocusedHandle(forPid: pid)
     }
 
-    var navigateToApplicationWindow: (WMController, WindowHandle) -> Bool = { controller, handle in
+    var navigateToApplicationWindow: @MainActor (WMController, WindowHandle) -> Bool = { controller, handle in
         controller.navigateToCommandPaletteWindow(handle)
     }
 
@@ -223,7 +167,7 @@ struct CommandPaletteEnvironment {
             controller.settings.recordLauncherLaunch(targetID: targetID, query: query, displayName: displayName)
         }
 
-    var summonWindowRight: (WMController, WindowHandle, WindowToken, WorkspaceDescriptor.ID) -> Void = {
+    var summonWindowRight: @MainActor (WMController, WindowHandle, WindowToken, WorkspaceDescriptor.ID) -> Void = {
         controller,
         handle,
         anchorToken,
@@ -234,6 +178,37 @@ struct CommandPaletteEnvironment {
             anchorWorkspaceId: anchorWorkspaceId
         )
     }
+
+    var moveWindowToWorkspace: @MainActor (WMController, WindowHandle, WorkspaceDescriptor.ID) -> Bool = {
+        controller,
+        handle,
+        workspaceId in
+        guard controller.workspaceManager.windowCount(in: workspaceId) == 0,
+              controller.workspaceManager.handle(for: handle.id) === handle,
+              let entry = controller.workspaceManager.entry(for: handle),
+              entry.layoutReason == .standard,
+              !controller.workspaceManager.isAppHidden(pid: handle.id.pid),
+              entry.workspaceId != workspaceId,
+              case .changed = controller.workspaceNavigationHandler.commitWindowMove(
+                  handle: handle,
+                  toWorkspaceId: workspaceId
+              )
+        else { return false }
+        return true
+    }
+
+    var summonWindowRightOutcome: @MainActor (WMController, WindowHandle, CommandPaletteSummonAnchor?)
+        -> WindowSummonRightOutcome = {
+            controller,
+            handle,
+            anchor in
+            guard let anchor else { return .noAnchor }
+            return controller.windowActionHandler.summonWindowRightOutcome(
+                handle: handle,
+                anchorToken: anchor.token,
+                anchorWorkspaceId: anchor.workspaceId
+            )
+        }
 
     var scheduleMenuAction: (@escaping () -> Void) -> Void = { action in
         let box = CommandPaletteActionBox(action)
@@ -307,7 +282,10 @@ struct CommandPaletteEnvironment {
     }
 
     var postPasteShortcut: () -> Bool = {
-        guard let keyCode = CommandPalettePasteKeyCode.current() else { return false }
+        let pasteLetter: InlineArray = [KeyboardLayoutKeyCode.letter("v")]
+        guard let keyCode = KeyboardLayoutKeyCode.keyCodes(typing: pasteLetter, modifiers: UInt32(cmdKey))[0] else {
+            return false
+        }
         let source = CGEventSource(stateID: .combinedSessionState)
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
@@ -337,12 +315,12 @@ struct CommandPaletteEnvironment {
         let system = AXUIElementCreateSystemWide()
         var value: AnyObject?
         guard AXUIElementCopyAttributeValue(
-            system,
-            kAXFocusedUIElementAttribute as CFString,
-            &value
-        ) == .success,
-            let value,
-            CFGetTypeID(value) == AXUIElementGetTypeID()
+                  system,
+                  kAXFocusedUIElementAttribute as CFString,
+                  &value
+              ) == .success,
+              let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID()
         else {
             return nil
         }
@@ -361,15 +339,67 @@ struct CommandPaletteEnvironment {
         let appElement = AXUIElementCreateApplication(pid)
         var windowValue: AnyObject?
         guard AXUIElementCopyAttributeValue(
-            appElement,
-            kAXFocusedWindowAttribute as CFString,
-            &windowValue
-        ) == .success,
-            let windowValue,
-            CFGetTypeID(windowValue) == AXUIElementGetTypeID()
+                  appElement,
+                  kAXFocusedWindowAttribute as CFString,
+                  &windowValue
+              ) == .success,
+              let windowValue,
+              CFGetTypeID(windowValue) == AXUIElementGetTypeID()
         else {
             return nil
         }
         return getWindowId(from: unsafeDowncast(windowValue, to: AXUIElement.self))
+    }
+}
+
+extension CommandPaletteEnvironment {
+    private static func submitLiveApplicationSearch(
+        controller: WMController,
+        query: String,
+        chip: LauncherChip?,
+        generation: Int,
+        publish: @escaping @MainActor (Int, [LauncherSection<LauncherApplicationResult>], [LauncherChip]) -> Void
+    ) {
+        let service = ApplicationCatalogService.shared
+        let settings = controller.settings
+        let publishSnapshot: @MainActor () -> Void = { [weak service] in
+            guard let service, service.hasLoadedCatalog else { return }
+            if query.isEmpty {
+                publish(
+                    generation,
+                    service.browse(
+                        chip: chip,
+                        hiddenSuggestions: settings.launcherHiddenSuggestions,
+                        launchesFor: { settings.launcherLaunches(for: $0) }
+                    ),
+                    service.chips
+                )
+            } else {
+                service.rank(
+                    query: query,
+                    chip: chip,
+                    generation: generation,
+                    language: CommandPaletteKeyboardLanguage.current(),
+                    shortcutTarget: settings.launcherShortcutTarget(for: query),
+                    launchesFor: { settings.launcherLaunches(for: $0) },
+                    publish: { publishedGeneration, sections in
+                        publish(publishedGeneration, sections, service.chips)
+                    }
+                )
+            }
+        }
+        let firstSubmissionForOpening = service.onCatalogChanged == nil
+        service.onCatalogChanged = publishSnapshot
+        service.refreshIfNeeded(
+            refreshMetadata: firstSubmissionForOpening,
+            extraFolders: settings.launcher.appFolders
+        )
+        publishSnapshot()
+    }
+
+    private static func stopLiveApplicationSearch() {
+        let service = ApplicationCatalogService.shared
+        service.onCatalogChanged = nil
+        service.cancelRanking()
     }
 }

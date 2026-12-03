@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 import Observation
@@ -74,28 +74,6 @@ final class StatusBarOwnerContractTests: XCTestCase {
         XCTAssertEqual(try savedExport(settings), desired)
     }
 
-    func testBindingRetainsItsMutationOwnerUntilReleased() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        weak var owner: SettingsStore?
-        var binding: Binding<Bool>?
-        var fileURL: URL?
-        do {
-            let settings = makeSettings(directory: directory)
-            owner = settings
-            fileURL = settings.settingsFileURL
-            binding = workspaceBinding(settings)
-        }
-
-        XCTAssertNotNil(owner)
-        XCTAssertEqual(binding?.wrappedValue, false)
-        binding?.wrappedValue = true
-        let saved = try SettingsTOMLCodec.decode(Data(contentsOf: XCTUnwrap(fileURL)))
-        XCTAssertTrue(saved.statusBar.showWorkspaceName)
-        binding = nil
-        XCTAssertNil(owner)
-    }
-
     func testBindingObserverInvalidatesBeforeTheSynchronousSave() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -117,28 +95,48 @@ final class StatusBarOwnerContractTests: XCTestCase {
     }
 
     private func workspaceBinding(_ settings: SettingsStore) -> Binding<Bool> {
-        Binding(
-            get: { [settings] in settings.statusBar.showWorkspaceName },
-            set: { [settings] in settings.statusBar.showWorkspaceName = $0 }
-        )
+        Bindable(settings.statusBar).showWorkspaceName
+    }
+
+    func testLayoutBindingSavesIndependentlyOfWorkspaceVisibility() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = makeSettings(directory: directory)
+        let changes = Mutex<[String]>([])
+        withObservationTracking {
+            _ = settings.statusBar.showLayout
+        } onChange: {
+            changes.withLock { $0.append("layout") }
+        }
+        withObservationTracking {
+            _ = settings.statusBar.showWorkspaceName
+        } onChange: {
+            changes.withLock { $0.append("workspace") }
+        }
+
+        Bindable(settings.statusBar).showLayout.wrappedValue = true
+
+        XCTAssertEqual(changes.withLock { $0 }, ["layout"])
+        XCTAssertFalse(settings.statusBar.showWorkspaceName)
+        XCTAssertFalse(settings.statusBar.showAppNames)
+        XCTAssertEqual(try savedExport(settings).statusBar.showLayout, true)
+
+        var imported = settings.toExport()
+        imported.statusBar.showLayout = false
+        settings.applyExport(imported)
+        XCTAssertFalse(settings.statusBar.showLayout)
     }
 
     private func appNamesBinding(_ settings: SettingsStore) -> Binding<Bool> {
-        Binding(
-            get: { [settings] in settings.statusBar.showAppNames },
-            set: { [settings] in settings.statusBar.showAppNames = $0 }
-        )
+        Bindable(settings.statusBar).showAppNames
     }
 
     private func workspaceIdBinding(_ settings: SettingsStore) -> Binding<Bool> {
-        Binding(
-            get: { [settings] in settings.statusBar.useWorkspaceId },
-            set: { [settings] in settings.statusBar.useWorkspaceId = $0 }
-        )
+        Bindable(settings.statusBar).useWorkspaceId
     }
 
     private func savedExport(_ settings: SettingsStore) throws -> SettingsExport {
-        try SettingsTOMLCodec.decode(Data(contentsOf: settings.settingsFileURL))
+        try SettingsLuauDocument(Data(contentsOf: settings.settingsFileURL)).export
     }
 
     private func makeSettings(directory: URL) -> SettingsStore {

@@ -1,11 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 import QuartzCore
 
 extension WorkspaceManager {
+    func indexWindowFocusRanks(into ranks: inout [WindowToken: Int]) {
+        Self.indexWindowFocusRanks(focusSession.windowFocusHistory, into: &ranks)
+    }
+
+    func indexWindowScratchpadSlots(into slots: inout [WindowToken: Int]) {
+        slots.removeAll(keepingCapacity: true)
+        for (slot, members) in scratchpadState.membersBySlot {
+            for token in members where slots[token] == nil {
+                slots[token] = slot.rawValue
+            }
+        }
+    }
+
+    private static func indexWindowFocusRanks(
+        _ history: borrowing [WindowToken],
+        into ranks: inout [WindowToken: Int]
+    ) {
+        ranks.removeAll(keepingCapacity: true)
+        let tokens = history.span
+        ranks.reserveCapacity(tokens.count)
+        for rank in tokens.indices {
+            let token = tokens[rank]
+            if ranks[token] == nil { ranks[token] = rank }
+        }
+    }
+
     var interactionMonitorId: Monitor.ID? {
         focusSessionSnapshot.interactionMonitorId
     }
@@ -19,7 +45,7 @@ extension WorkspaceManager {
     }
 
     var nativeFocusOwner: NativeFocusOwner {
-        focusSessionSnapshot.nativeFocusOwner
+        focusSession.nativeFocusOwner
     }
 
     var nativeManagedFocusToken: WindowToken? {
@@ -28,6 +54,21 @@ extension WorkspaceManager {
 
     var lastTiledFocusedToken: WindowToken? {
         focusSessionSnapshot.lastTiledFocusedToken
+    }
+
+    var windowFocusRecencyOrder: [WindowToken] {
+        var candidates = [selectedManagedToken].compactMap { $0 }
+        candidates.append(contentsOf: focusSessionSnapshot.windowFocusHistory)
+        candidates.append(contentsOf: focusSessionSnapshot.tiledFocusHistory)
+        let workspaceOrder = focusSessionSnapshot.lastFocusedByWorkspace.keys.sorted {
+            $0.uuidString < $1.uuidString
+        }
+        candidates.append(contentsOf: workspaceOrder.compactMap {
+            focusSessionSnapshot.lastFocusedByWorkspace[$0]
+        })
+
+        var seen = Set<WindowToken>()
+        return candidates.filter { seen.insert($0).inserted }
     }
 
     func mostRecentlyFocusedTiledToken(excluding token: WindowToken) -> WindowToken? {
@@ -47,7 +88,7 @@ extension WorkspaceManager {
         }
 
         if let handle = handleIfEligible(selectedManagedToken) { return handle }
-        for token in focusSessionSnapshot.tiledFocusHistory {
+        for token in focusSessionSnapshot.windowFocusHistory {
             if let handle = handleIfEligible(token) { return handle }
         }
         if let interactionMonitorId,
@@ -78,7 +119,7 @@ extension WorkspaceManager {
     }
 
     var pendingFocusedToken: WindowToken? {
-        focusSessionSnapshot.pendingManagedFocus.token
+        focusSession.pendingManagedFocus.token
     }
 
     var pendingFocusedHandle: WindowHandle? {
@@ -97,6 +138,25 @@ extension WorkspaceManager {
         scratchpadState.membersBySlot[index] ?? []
     }
 
+    func scratchpadStackingOrder(
+        _ members: [WindowToken],
+        preferring preferredToken: WindowToken?
+    ) -> [WindowToken] {
+        let history = focusSessionSnapshot.windowFocusHistory
+        var ordered: [WindowToken] = []
+        ordered.reserveCapacity(members.count)
+        for token in members where token != preferredToken && !history.contains(token) {
+            ordered.append(token)
+        }
+        for token in history.reversed() where token != preferredToken && members.contains(token) {
+            ordered.append(token)
+        }
+        if let preferredToken, members.contains(preferredToken) {
+            ordered.append(preferredToken)
+        }
+        return ordered
+    }
+
     func occupiedScratchpadIndices() -> [ScratchpadIndex] {
         scratchpadState.membersBySlot.keys.sorted()
     }
@@ -111,7 +171,8 @@ extension WorkspaceManager {
 
     @discardableResult
     func setScratchpadMembership(_ token: WindowToken, to index: ScratchpadIndex?) -> Bool {
-        updateScratchpadMembership(token, to: index, notify: true)
+        guard index == nil || entry(for: token)?.target.hostedMetadata?.role.parent == nil else { return false }
+        return updateScratchpadMembership(token, to: index, notify: true)
     }
 
     @discardableResult

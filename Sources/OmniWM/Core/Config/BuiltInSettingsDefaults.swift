@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
 enum BuiltInSettingsDefaults {
+    static let niriResizeStepPercent = 5
+    static let niriEdgePeekPercent = 0.0
+
     static let niriContainerPrimarySpanPresets: [Double] = [
         0.33333333333333331,
         0.5,

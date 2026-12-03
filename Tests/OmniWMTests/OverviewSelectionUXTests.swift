@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
@@ -108,6 +108,83 @@ final class OverviewSelectionUXTests: XCTestCase {
         XCTAssertTrue(fixture.localHandles.contains(try XCTUnwrap(fixture.projection.selectedWindowHandle)))
     }
 
+    func testDefaultDisplayShortcutsMoveKeyboardSelectionToTheOtherDisplay() throws {
+        let fixture = try makeFixture(localWindowCount: 2, remoteWindowCount: 2)
+        let local = fixture.monitors[0].id
+        let remote = fixture.monitors[1].id
+        let nextDisplay = try defaultShortcut(.nextDisplay)
+        let previousDisplay = try defaultShortcut(.previousDisplay)
+        let nextSelection = try defaultShortcut(.nextSelection)
+        fixture.input.updateSearchQuery("Document")
+
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(nextDisplay)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, remote)
+        XCTAssertEqual(fixture.projection.selectedWindowHandle, try XCTUnwrap(fixture.remoteHandles.first))
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(nextSelection)))
+        XCTAssertEqual(fixture.projection.selectedWindowHandle, try XCTUnwrap(fixture.remoteHandles.dropFirst().first))
+
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(previousDisplay)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, local)
+        XCTAssertEqual(fixture.projection.selectedWindowHandle, try XCTUnwrap(fixture.localHandles.first))
+
+        let queryWithoutMatches = "No match"
+        fixture.input.updateSearchQuery(queryWithoutMatches)
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(nextDisplay)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, remote)
+        XCTAssertNil(fixture.projection.selection)
+        XCTAssertEqual(fixture.input.searchQuery, queryWithoutMatches)
+
+        let invocation = HotkeyInvocation(command: .focus(.right), trigger: physicalTrigger(nextDisplay))
+        XCTAssertEqual(fixture.input.handleHotkeyInvocation(invocation), .handled)
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, remote)
+        XCTAssertNil(fixture.projection.selection)
+    }
+
+    func testDisplayShortcutsUseAReboundChordAndHonorAnExplicitClear() throws {
+        let fixture = try makeFixture(localWindowCount: 2, remoteWindowCount: 2)
+        let local = fixture.monitors[0].id
+        let remote = fixture.monitors[1].id
+        let next = HotkeyCommand.overviewShortcut(.nextDisplay)
+        let previous = HotkeyCommand.overviewShortcut(.previousDisplay)
+        let nextDisplay = try defaultShortcut(.nextDisplay)
+        let previousDisplay = try defaultShortcut(.previousDisplay)
+        let rebound = KeyBinding(keyCode: UInt32(kVK_ANSI_N), modifiers: nextDisplay.modifiers)
+        var bindings = HotkeyBindingRegistry.defaults()
+        bindings[try XCTUnwrap(bindings.firstIndex { $0.command == next })].binding = .chord(rebound)
+        bindings[try XCTUnwrap(bindings.firstIndex { $0.command == previous })].binding = .unassigned
+        fixture.input.shortcuts = PresentationShortcuts(bindings: bindings)
+        fixture.input.updateSearchQuery("Document")
+
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(nextDisplay)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, local)
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(rebound)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, remote)
+        XCTAssertEqual(fixture.projection.selectedWindowHandle, try XCTUnwrap(fixture.remoteHandles.first))
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(previousDisplay)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, remote)
+    }
+
+    func testConfiguredOverviewToggleKeepsTheChordAndClosesOverview() throws {
+        let fixture = try makeFixture()
+        let toggle = HotkeyCommand.presentation(.overview)
+        let toggleID = try XCTUnwrap(ActionCatalog.spec(for: toggle)?.id)
+        let overlap = try defaultShortcut(.nextDisplay)
+        let settings = fixture.controller.settings
+        settings.updateBinding(for: toggleID, newBinding: overlap)
+        fixture.controller.updateHotkeyBindings(settings.hotkeyBindings)
+        fixture.input.shortcuts = fixture.controller.presentationShortcuts()
+
+        XCTAssertFalse(fixture.input.shortcuts.overviewChords.contains(overlap))
+        let local = fixture.projection.activeInteractionMonitorId
+        XCTAssertTrue(try fixture.input.handleKeyDown(keyEvent(overlap)))
+        XCTAssertEqual(fixture.projection.activeInteractionMonitorId, local)
+        XCTAssertEqual(
+            fixture.input.handleHotkeyInvocation(.init(command: toggle, trigger: physicalTrigger(overlap))), .handled
+        )
+        guard case .closed = fixture.overview.state
+        else { return XCTFail("Expected the configured toggle to close Overview") }
+    }
+
     func testArrowsAndTabTraverseEmptyRibbonsAndCreationTarget() throws {
         let fixture = try makeFixture(localWindowCount: 1)
         let monitorId = fixture.monitors[0].id
@@ -125,6 +202,138 @@ final class OverviewSelectionUXTests: XCTestCase {
         XCTAssertEqual(fixture.projection.selection, .newWorkspace(monitorId))
         fixture.input.cycleSelection(forward: false, on: monitorId)
         XCTAssertEqual(fixture.projection.selection, .workspace(fixture.workspaceIds[2]))
+    }
+
+    func testHideEmptyWorkspacesFiltersOverviewSectionsAndSelection() throws {
+        let fixture = try makeFixture(localWindowCount: 1, remoteWindowCount: 1)
+        let monitorId = fixture.monitors[0].id
+        let remoteMonitorId = fixture.monitors[1].id
+        let original = try XCTUnwrap(fixture.projection.layoutsByMonitor[monitorId])
+        XCTAssertEqual(original.workspaceSections.map(\.workspaceId), Array(fixture.workspaceIds.prefix(3)))
+        XCTAssertTrue(OverviewNavigation.selections(in: original, searching: false).contains(
+            .workspace(fixture.workspaceIds[1])
+        ))
+
+        fixture.projection.selection = .workspace(fixture.workspaceIds[1])
+        fixture.controller.settings.workspaceBar.hideEmptyWorkspaces = true
+        refreshWorkspaceSections(fixture)
+
+        let hidden = try XCTUnwrap(fixture.projection.layoutsByMonitor[monitorId])
+        XCTAssertEqual(hidden.workspaceSections.map(\.workspaceId), [fixture.workspaceIds[0]])
+        XCTAssertEqual(
+            fixture.projection.layoutsByMonitor[remoteMonitorId]?.workspaceSections.map(\.workspaceId),
+            [fixture.workspaceIds[3]]
+        )
+        XCTAssertEqual(fixture.projection.selection, .window(try XCTUnwrap(fixture.localHandles.first)))
+        XCTAssertEqual(
+            OverviewNavigation.selections(in: hidden, searching: false),
+            [.window(try XCTUnwrap(fixture.localHandles.first)), .newWorkspace(monitorId)]
+        )
+        XCTAssertEqual(hidden.newWorkspaceTarget?.monitorId, monitorId)
+
+        fixture.controller.settings.workspaceBar.hideEmptyWorkspaces = false
+        refreshWorkspaceSections(fixture)
+
+        let restored = try XCTUnwrap(fixture.projection.layoutsByMonitor[monitorId])
+        XCTAssertEqual(restored.workspaceSections.map(\.workspaceId), Array(fixture.workspaceIds.prefix(3)))
+        XCTAssertTrue(OverviewNavigation.selections(in: restored, searching: false).contains(
+            .workspace(fixture.workspaceIds[2])
+        ))
+    }
+
+    func testHideEmptyWorkspacesRetainsActiveEmptyWorkspace() throws {
+        let fixture = try makeFixture(localWindowCount: 1)
+        let manager = fixture.controller.workspaceManager
+        let monitorId = fixture.monitors[0].id
+        let emptyWorkspaceId = fixture.workspaceIds[1]
+        fixture.controller.settings.workspaceBar.hideEmptyWorkspaces = true
+        XCTAssertTrue(manager.setActiveWorkspace(emptyWorkspaceId, on: monitorId))
+        refreshWorkspaceSections(fixture)
+
+        let layout = try XCTUnwrap(fixture.projection.layoutsByMonitor[monitorId])
+        XCTAssertEqual(layout.workspaceSections.map(\.workspaceId), [fixture.workspaceIds[0], emptyWorkspaceId])
+        let activeSection = try XCTUnwrap(layout.workspaceSections.last)
+        XCTAssertTrue(activeSection.isActive)
+        XCTAssertTrue(activeSection.isEmpty)
+        XCTAssertTrue(OverviewNavigation.selections(in: layout, searching: false).contains(
+            .workspace(emptyWorkspaceId)
+        ))
+        XCTAssertEqual(layout.newWorkspaceTarget?.monitorId, monitorId)
+
+        fixture.projection.selection = .workspace(emptyWorkspaceId)
+        XCTAssertTrue(manager.setActiveWorkspace(fixture.workspaceIds[0], on: monitorId))
+        refreshWorkspaceSections(fixture)
+
+        XCTAssertEqual(
+            fixture.projection.layoutsByMonitor[monitorId]?.workspaceSections.map(\.workspaceId),
+            [fixture.workspaceIds[0]]
+        )
+        XCTAssertEqual(fixture.projection.selection, .window(try XCTUnwrap(fixture.localHandles.first)))
+    }
+
+    func testHideEmptyWorkspacesRespectsMonitorOverride() throws {
+        let fixture = try makeFixture(localWindowCount: 1)
+        let settings = fixture.controller.settings.workspaceBar
+        let monitor = fixture.monitors[0]
+        settings.hideEmptyWorkspaces = true
+        settings.update(
+            MonitorBarSettings(
+                monitorName: monitor.name,
+                monitorDisplayId: monitor.displayId,
+                hideEmptyWorkspaces: false
+            ),
+            for: monitor
+        )
+        refreshWorkspaceSections(fixture)
+
+        XCTAssertEqual(
+            fixture.projection.layoutsByMonitor[monitor.id]?.workspaceSections.map(\.workspaceId),
+            Array(fixture.workspaceIds.prefix(3))
+        )
+        XCTAssertEqual(
+            fixture.projection.layoutsByMonitor[fixture.monitors[1].id]?.workspaceSections.map(\.workspaceId),
+            [fixture.workspaceIds[3]]
+        )
+
+        settings.update(
+            MonitorBarSettings(
+                monitorName: monitor.name,
+                monitorDisplayId: monitor.displayId,
+                hideEmptyWorkspaces: true
+            ),
+            for: monitor
+        )
+        refreshWorkspaceSections(fixture)
+
+        XCTAssertEqual(
+            fixture.projection.layoutsByMonitor[monitor.id]?.workspaceSections.map(\.workspaceId),
+            [fixture.workspaceIds[0]]
+        )
+    }
+
+    func testHideEmptyWorkspacesRefreshesOpenOverviewWhenToggled() throws {
+        let fixture = try makeFixture(localWindowCount: 1)
+        let controller = fixture.controller
+        controller.toggleOverview()
+        defer { controller.windowActionHandler.releaseOverviewController() }
+
+        XCTAssertTrue(controller.isOverviewOpen())
+        let panel = try XCTUnwrap(controller.ownedWindowRegistry.visibleWindows(kind: .overview)
+            .compactMap { $0 as? OverviewWindow }
+            .first { $0.monitorId == fixture.monitors[0].id })
+        let view = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? OverviewView }.first)
+        XCTAssertEqual(view.layout.workspaceSections.map(\.workspaceId), Array(fixture.workspaceIds.prefix(3)))
+
+        controller.settings.workspaceBar.hideEmptyWorkspaces = true
+        controller.updateWorkspaceBarSettings()
+
+        XCTAssertTrue(controller.isOverviewOpen())
+        XCTAssertEqual(view.layout.workspaceSections.map(\.workspaceId), [fixture.workspaceIds[0]])
+
+        controller.settings.workspaceBar.hideEmptyWorkspaces = false
+        controller.updateWorkspaceBarSettings()
+
+        XCTAssertEqual(view.layout.workspaceSections.map(\.workspaceId), Array(fixture.workspaceIds.prefix(3)))
     }
 
     func testTypingAndClearingPreserveRibbonsStackOffsetAndStripPan() throws {
@@ -175,7 +384,7 @@ final class OverviewSelectionUXTests: XCTestCase {
                         deltaX: 0, deltaY: 1, modifiers: [], isPrecise: precise, location: .zero
                     ), on: monitorId)
                     let vertical = try XCTUnwrap(projection.layoutsByMonitor[monitorId])
-                    XCTAssertEqual(vertical.scrollOffset - before.scrollOffset, expected, accuracy: 0.0001)
+                    XCTAssertEqual(vertical.scrollOffset - before.scrollOffset, expected)
                     XCTAssertTrue(
                         vertical.stripPanRange(for: workspaceId).contains(expected),
                         "range \(vertical.stripPanRange(for: workspaceId)), expected \(expected), before \(before.stripPanRange(for: workspaceId))"
@@ -188,7 +397,7 @@ final class OverviewSelectionUXTests: XCTestCase {
                     let horizontal = try XCTUnwrap(projection.layoutsByMonitor[monitorId])
                     XCTAssertEqual(
                         try XCTUnwrap(horizontal.allWindows.first).overviewFrame.minX
-                            - XCTUnwrap(before.allWindows.first).overviewFrame.minX, expected, accuracy: 0.0001
+                            - XCTUnwrap(before.allWindows.first).overviewFrame.minX, expected
                     )
                     XCTAssertEqual(horizontal.scrollOffset, vertical.scrollOffset)
                     XCTAssertEqual(
@@ -238,7 +447,7 @@ final class OverviewSelectionUXTests: XCTestCase {
             fixture.input.handleScroll(.init(
                 deltaX: 0, deltaY: 1, modifiers: [.option, .shift], isPrecise: precise, location: .zero
             ), on: monitorId)
-            XCTAssertEqual(projection.scale, 1.05, accuracy: 0.0001)
+            XCTAssertEqual(projection.scale, 1.05)
         }
     }
 
@@ -381,7 +590,7 @@ final class OverviewSelectionUXTests: XCTestCase {
                 for handle in fixture.localHandles.dropFirst() {
                     switch route {
                     case 0:
-                        XCTAssertTrue(fixture.input.handleKeyDown(try keyEvent(kVK_Tab)))
+                        XCTAssertTrue(fixture.input.handleKeyDown(try keyEvent(defaultShortcut(.nextSelection))))
                     case 1:
                         XCTAssertTrue(fixture.input.handleKeyDown(try keyEvent(
                             orientation == .horizontal ? kVK_RightArrow : kVK_UpArrow
@@ -401,8 +610,9 @@ final class OverviewSelectionUXTests: XCTestCase {
                     $0.root.animation(forKey: "overview.position") != nil
                 })
                 let spring = try XCTUnwrap(card.root.animation(forKey: "overview.position") as? CASpringAnimation)
-                XCTAssertEqual(spring.stiffness, pow(2 * .pi / 0.25, 2), accuracy: 0.0001)
-                XCTAssertEqual(spring.damping, 2 * sqrt(spring.stiffness * spring.mass), accuracy: 0.0001)
+                let frequency = CGFloat(2 * Double.pi / OverviewNativeTransition.response)
+                XCTAssertEqual(spring.stiffness, frequency * frequency)
+                XCTAssertEqual(spring.damping, 2 * sqrt(spring.stiffness * spring.mass))
                 fixture.input.cycleSelection(forward: true, on: monitorId)
                 XCTAssertEqual(card.root.animation(forKey: "overview.position")?.beginTime, spring.beginTime)
                 fixture.input.cycleSelection(forward: false, on: monitorId)
@@ -452,6 +662,7 @@ final class OverviewSelectionUXTests: XCTestCase {
     private struct Fixture {
         let controller: WMController
         let overview: OverviewController
+        let snapshot: OverviewSnapshot
         let projection: OverviewViewportProjection
         let input: OverviewInputHandler
         let windowSession: OverviewWindowSession
@@ -544,10 +755,15 @@ final class OverviewSelectionUXTests: XCTestCase {
         let input = OverviewInputHandler(projection: projection, windowSession: windowSession, snapshot: snapshot)
         input.connect(controller: overview)
         return Fixture(
-            controller: controller, overview: overview, projection: projection, input: input,
+            controller: controller, overview: overview, snapshot: snapshot, projection: projection, input: input,
             windowSession: windowSession,
             monitors: monitors, workspaceIds: workspaceIds, localHandles: localHandles, remoteHandles: remoteHandles
         )
+    }
+
+    private func refreshWorkspaceSections(_ fixture: Fixture) {
+        fixture.snapshot.refresh(affectedWorkspaceIds: [])
+        fixture.projection.rebuildProjectedLayouts()
     }
 
     private func addWindows(
@@ -571,9 +787,24 @@ final class OverviewSelectionUXTests: XCTestCase {
         }
     }
 
-    private func keyEvent(_ code: Int) throws -> NSEvent {
+    private func defaultShortcut(_ action: OverviewShortcut) throws -> KeyBinding {
+        try XCTUnwrap(ActionCatalog.spec(for: .overviewShortcut(action))?.defaultBinding)
+    }
+
+    private func physicalTrigger(_ binding: KeyBinding) -> PhysicalHotkeyTrigger {
+        .init(keyCode: binding.keyCode, modifiers: binding.modifiers, isRepeat: false)
+    }
+
+    private func keyEvent(_ binding: KeyBinding) throws -> NSEvent {
+        try keyEvent(
+            Int(binding.keyCode),
+            modifiers: .init(rawValue: UInt(ModifierFlagMask.independentFlags(carbon: binding.modifiers)))
+        )
+    }
+
+    private func keyEvent(_ code: Int, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
         ))
     }

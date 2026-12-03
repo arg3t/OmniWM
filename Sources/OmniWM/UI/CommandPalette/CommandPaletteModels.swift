@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import Carbon
 import Observation
-import SwiftUI
 
 struct CommandPaletteWindowItem: Identifiable {
     let id: WindowToken
     let handle: WindowHandle
     let title: String
     let appName: String
-    let appIcon: NSImage?
     let workspaceName: String
     let isAppHidden: Bool
+    let markNames: [String]
+    var bundleIdentifier: String?
+    var hostedSymbol: String?
 }
 
 struct CommandPaletteCommandItem: Identifiable {
@@ -72,7 +73,26 @@ enum CommandPaletteSelectionID: Hashable {
     case clipboard(UUID)
     case command(String)
     case application(LauncherSectionID, String)
+    case launcherEntry(UUID)
+    case executable(String)
     case file(LauncherSectionID, String)
+    case showAll(CommandPaletteMode)
+}
+
+extension CommandPaletteSelectionID {
+    var mode: CommandPaletteMode? {
+        switch self {
+        case .window: .windows
+        case .menu: .menu
+        case .clipboard: .clipboard
+        case .command: .commands
+        case .launcherEntry,
+             .application,
+             .executable: .applications
+        case .file: .files
+        case .showAll: nil
+        }
+    }
 }
 
 enum CommandPaletteSelectionTrigger: Equatable {

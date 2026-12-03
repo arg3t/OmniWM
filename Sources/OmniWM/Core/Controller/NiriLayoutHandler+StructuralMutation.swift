@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -43,7 +43,14 @@ extension NiriLayoutHandler {
                 return
             }
 
+            let predictedState = state
             restoreStructuralSelection(context: context, state: &state)
+            if let swap = mutation.stackSwap {
+                context.preparePredictedAnimation(
+                    state: predictedState, oldFrames: swap.oldFrames, yContainmentFrame: swap.yContainmentFrame,
+                    edgeTuck: context.tuckForStackSwap(before: predictedState, after: state)
+                )
+            }
             completedMutation = mutation
             committedState = state
         }
@@ -70,7 +77,6 @@ extension NiriLayoutHandler {
                 sourceWorkspaceId: workspaceId,
                 destinationWorkspaceId: workspaceId,
                 selectedHandle: handle,
-                movedTokens: completedMutation.movedTokens,
                 scrollWorkspaceId: scrollWorkspaceId
             )
         )
@@ -101,7 +107,7 @@ extension NiriLayoutHandler {
         }
 
         let workspaceId = entry.workspaceId
-        let workingFrame = controller.insetWorkingFrame(for: monitor)
+        let workingFrame = controller.niriWorkingFrame(for: monitor)
         let gaps = controller.innerGap(for: monitor)
         let orientation = resolvedOrientation(
             for: workspaceId,

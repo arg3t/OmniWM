@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -215,6 +215,7 @@ struct MonitorSetupGuide: View {
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canContinue)
+                    .settingsField(.routingMode, .routingArrangements, .workspaces, .mouseWarpEnabled)
             } else {
                 Button("Continue") {
                     step = Step(rawValue: step.rawValue + 1) ?? .mouseWarp

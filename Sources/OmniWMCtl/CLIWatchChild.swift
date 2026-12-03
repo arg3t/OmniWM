@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Darwin
 import Foundation
@@ -155,7 +155,7 @@ enum CLIWatchChild {
         return environment
     }
 
-    private static func resolveExecutablePath(
+    static func resolveExecutablePath(
         named executableName: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> String {
@@ -164,11 +164,15 @@ enum CLIWatchChild {
         }
 
         let pathValue = environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        for directory in pathValue.split(separator: ":") {
+        for directory in pathValue.split(separator: ":", omittingEmptySubsequences: false) {
             let candidate = URL(fileURLWithPath: String(directory))
                 .appendingPathComponent(executableName)
                 .path
-            if FileManager.default.isExecutableFile(atPath: candidate) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory),
+               !isDirectory.boolValue,
+               FileManager.default.isExecutableFile(atPath: candidate)
+            {
                 return candidate
             }
         }

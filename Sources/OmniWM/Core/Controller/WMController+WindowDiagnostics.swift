@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -59,10 +59,11 @@ extension WMController {
             deferredReason: evaluation.decision.deferredReason,
             admissionOutcome: evaluation.decision.admissionOutcome,
             workspaceName: evaluation.decision.workspaceName,
+            scratchpad: evaluation.decision.admissionHints.scratchpad,
             minWidth: evaluation.decision.ruleEffects.minWidth,
             minHeight: evaluation.decision.ruleEffects.minHeight,
             initialNiriContainerPrimarySpan: evaluation.decision.admissionHints.initialNiriContainerPrimarySpan,
-            matchedRuleId: evaluation.decision.ruleEffects.matchedRuleId,
+            ruleProvenance: evaluation.decision.ruleProvenance,
             heuristicReasons: evaluation.decision.heuristicReasons,
             attributeFetchSucceeded: evaluation.facts.ax.attributeFetchSucceeded
         )
@@ -93,6 +94,6 @@ extension WMController {
     }
 
     func workspaceAssignment(pid: pid_t, windowId: Int) -> WorkspaceDescriptor.ID? {
-        workspaceManager.entry(forPid: pid, windowId: windowId)?.workspaceId
+        workspaceManager.workspace(for: WindowToken(pid: pid, windowId: windowId))
     }
 }

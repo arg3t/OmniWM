@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -66,7 +66,7 @@ extension NiriWindow {
         return roundedFrame
     }
 
-    private func animatedFrame(
+    func animatedFrame(
         from renderedBaseFrame: CGRect,
         within containerRect: CGRect,
         at time: TimeInterval,
@@ -74,17 +74,23 @@ extension NiriWindow {
     ) -> CGRect {
         let windowOffset = renderOffset(at: time)
         var offsetFrame = renderedBaseFrame.offsetBy(dx: windowOffset.x, dy: windowOffset.y)
+        if heightAnimation != nil {
+            offsetFrame.size.height = max(1, offsetFrame.height + renderHeightOffset(at: time))
+        }
+        if widthAnimation != nil {
+            offsetFrame.size.width = max(1, offsetFrame.width + renderWidthOffset(at: time))
+        }
         switch orientation {
         case .horizontal:
             let minY = containerRect.minY
             let maxY = containerRect.maxY - offsetFrame.height
-            if maxY >= minY {
+            if maxY >= minY, columnExitOrientation != .horizontal {
                 offsetFrame.origin.y = min(max(offsetFrame.origin.y, minY), maxY)
             }
         case .vertical:
             let minX = containerRect.minX
             let maxX = containerRect.maxX - offsetFrame.width
-            if maxX >= minX {
+            if maxX >= minX, columnExitOrientation != .vertical {
                 offsetFrame.origin.x = min(max(offsetFrame.origin.x, minX), maxX)
             }
             if let containmentFrame = moveYContainmentFrame,

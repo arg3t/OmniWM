@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -19,30 +19,20 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         }
         XCTAssertTrue(controller.isTraceCaptureActive)
         XCTAssertNotNil(controller.traceCaptureStatus.startedAt)
+        ShellNotificationTrace.record("test.capture.notification")
 
         guard case .noChange = await controller.toggleTraceCapture(desiredState: .active) else {
             return XCTFail("expected no change when already active")
         }
 
-        guard case .stopped = await controller.toggleTraceCapture(desiredState: .inactive) else {
+        guard case let .stopped(artifact) = await controller.toggleTraceCapture(desiredState: .inactive) else {
             return XCTFail("expected capture to stop and produce an artifact")
         }
         XCTAssertFalse(controller.isTraceCaptureActive)
         XCTAssertNil(controller.traceCaptureStatus.startedAt)
-    }
-
-    @MainActor
-    func testTraceCaptureRemovesPartialSidecarOnStop() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        _ = await controller.toggleTraceCapture(desiredState: .active)
-        _ = await controller.toggleTraceCapture(desiredState: .inactive)
-
-        let partials = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?
-            .filter { $0.lastPathComponent.hasSuffix(".partial.log") } ?? []
-        XCTAssertTrue(partials.isEmpty)
+        let contents = try String(contentsOf: artifact.url, encoding: .utf8)
+        XCTAssertTrue(contents.contains("== Shell Notification Trace =="))
+        XCTAssertTrue(contents.contains("ev=test.capture.notification"))
     }
 
     @MainActor
@@ -58,9 +48,11 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
             "== Active Issues ==",
             "== Space Topology ==",
             "== Native Fullscreen Placeholders ==",
+            "== Shell Notifications ==",
+            "== Invariant Check ==",
             "== Multitouch Source ==",
             "== AX Frame State ==",
-            "== Settings (TOML) =="
+            "== Settings (Luau) =="
         ] {
             XCTAssertTrue(report.contains(header), "missing report section \(header)")
         }
@@ -114,39 +106,6 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
     }
 
     @MainActor
-    func testFinalWriteFailurePreservesPartialAndRemovesTemporaryFile() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer {
-            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let coordinator = RuntimeTraceCaptureCoordinator(diagnosticsDirectory: directory, recorders: [])
-
-        guard case .started = await coordinator.toggle(desiredState: .active, reportProvider: { "report" }) else {
-            return XCTFail("expected capture to start")
-        }
-        let partial = try XCTUnwrap(
-            FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .first { $0.lastPathComponent.hasSuffix(".partial.log") }
-        )
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-
-        guard case .writeFailed = await coordinator.toggle(
-            desiredState: .inactive,
-            reportProvider: { "report" }
-        ) else {
-            return XCTFail("expected final write to fail")
-        }
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: partial.path))
-        XCTAssertFalse(
-            try FileManager.default.contentsOfDirectory(atPath: directory.path)
-                .contains { $0.hasPrefix(".omniwm-trace-") && $0.hasSuffix(".tmp") }
-        )
-    }
-
-    @MainActor
     func testOversizedPartialIsBoundedAndPreservedUntilSuccessfulFinalization() async throws {
         let directory = try makeDiagnosticsDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -185,7 +144,7 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         let finalization = Task { @MainActor in
             await coordinator.toggle(desiredState: .inactive, reportProvider: { "unused" })
         }
-        await fulfillment(of: [evidenceStarted], timeout: 2)
+        await fulfillment(of: [evidenceStarted], timeout: failureBound)
 
         XCTAssertEqual(try Data(contentsOf: partial), partialData)
         XCTAssertFalse(
@@ -232,7 +191,7 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         let finalization = Task { @MainActor in
             await coordinator.toggle(desiredState: .inactive, reportProvider: { "unused" })
         }
-        await fulfillment(of: [evidenceStarted], timeout: 2)
+        await fulfillment(of: [evidenceStarted], timeout: failureBound)
         XCTAssertEqual(coordinator.status.phase, .finalizing)
 
         finalization.cancel()
@@ -272,7 +231,7 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         ) else {
             return XCTFail("expected capture to start")
         }
-        await fulfillment(of: [evidenceStarted], timeout: 5)
+        await fulfillment(of: [evidenceStarted], timeout: failureBound)
         XCTAssertEqual(coordinator.status.phase, .finalizing)
 
         guard case .noChange = await coordinator.toggle(
@@ -288,7 +247,7 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
             }
         }
         gate.release()
-        await fulfillment(of: [finalized], timeout: 2)
+        await fulfillment(of: [finalized], timeout: failureBound)
 
         XCTAssertEqual(coordinator.status.phase, .idle)
         let artifact = try XCTUnwrap(coordinator.status.lastArtifact)
@@ -413,162 +372,9 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         let report = try controller.writeDiagnosticsReport()
         let content = try String(contentsOf: report, encoding: .utf8)
 
-        XCTAssertTrue(content.contains("== Settings (TOML) =="))
+        XCTAssertTrue(content.contains("== Settings (Luau) =="))
         XCTAssertTrue(content.contains("followsMouse = true"))
         XCTAssertFalse(content.contains("<redacted>"), "redaction must not sneak back in")
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentCombinesFreshReportWithExactCrashEvidence() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let crash = directory.appendingPathComponent("omniwm-crash-1.log", isDirectory: false)
-        let unrelated = directory.appendingPathComponent("omniwm-trace-1-2.log", isDirectory: false)
-        try "exact-crash-evidence".write(to: crash, atomically: true, encoding: .utf8)
-        try "unrelated-trace-evidence".write(to: unrelated, atomically: true, encoding: .utf8)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .crash(crash))
-        let body = try String(contentsOf: result.url, encoding: .utf8)
-
-        XCTAssertTrue(result.includedEvidence)
-        XCTAssertNotEqual(result.url, crash)
-        XCTAssertTrue(body.hasPrefix("== OmniWM Diagnostics =="))
-        XCTAssertTrue(body.contains("evidenceStatus=included"))
-        XCTAssertTrue(body.contains("evidenceType=crash"))
-        XCTAssertTrue(body.contains("exact-crash-evidence"))
-        XCTAssertFalse(body.contains("unrelated-trace-evidence"))
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentIncludesOnlyExplicitTraceArtifact() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let selected = directory.appendingPathComponent("omniwm-trace-1-2.log", isDirectory: false)
-        let newer = directory.appendingPathComponent("omniwm-trace-3-4.log", isDirectory: false)
-        try "selected-trace-evidence".write(to: selected, atomically: true, encoding: .utf8)
-        try "newer-unselected-evidence".write(to: newer, atomically: true, encoding: .utf8)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .trace(selected))
-        let body = try String(contentsOf: result.url, encoding: .utf8)
-
-        XCTAssertTrue(result.includedEvidence)
-        XCTAssertTrue(body.contains("evidenceType=trace"))
-        XCTAssertTrue(body.contains("selected-trace-evidence"))
-        XCTAssertFalse(body.contains("newer-unselected-evidence"))
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentPreservesMultichunkBinaryEvidence() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let selected = directory.appendingPathComponent("selected-binary.trace", isDirectory: false)
-        var payload = Data(repeating: 0, count: 2 * 64 * 1024 + 17)
-        payload[payload.startIndex] = 0xFF
-        payload[payload.index(before: payload.endIndex)] = 0xA5
-        try payload.write(to: selected)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .trace(selected))
-        let output = try Data(contentsOf: result.url)
-
-        XCTAssertTrue(result.includedEvidence)
-        XCTAssertEqual(Data(output.suffix(payload.count)), payload)
-        XCTAssertNil(output.range(of: selectedEvidenceTruncationMarker))
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentIncludesExactlyEightMiBWithoutTruncationMarker() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let selected = directory.appendingPathComponent("selected-exact-limit.trace", isDirectory: false)
-        let payload = Data(repeating: 0xA5, count: selectedEvidenceLimit)
-        try payload.write(to: selected)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .trace(selected))
-        let output = try Data(contentsOf: result.url)
-
-        XCTAssertTrue(result.includedEvidence)
-        XCTAssertEqual(Data(output.suffix(payload.count)), payload)
-        XCTAssertNil(output.range(of: selectedEvidenceTruncationMarker))
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentTruncatesEightMiBPlusOneWithOneMarker() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let selected = directory.appendingPathComponent("selected-over-limit.trace", isDirectory: false)
-        var payload = Data(repeating: 0xA5, count: selectedEvidenceLimit)
-        payload.append(0x5A)
-        try payload.write(to: selected)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .trace(selected))
-        let output = try Data(contentsOf: result.url)
-        let markerRange = try XCTUnwrap(output.range(of: selectedEvidenceTruncationMarker))
-        let evidenceStart = markerRange.lowerBound - selectedEvidenceLimit
-
-        XCTAssertTrue(result.includedEvidence)
-        XCTAssertEqual(
-            output.subdata(in: evidenceStart ..< markerRange.lowerBound),
-            Data(payload.prefix(selectedEvidenceLimit))
-        )
-        XCTAssertEqual(markerRange.upperBound, output.endIndex)
-    }
-
-    @MainActor
-    func testMissingSelectedEvidenceProducesFreshOnlyAttachment() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let unrelated = directory.appendingPathComponent("omniwm-crash-newer.log", isDirectory: false)
-        try "unrelated-crash-evidence".write(to: unrelated, atomically: true, encoding: .utf8)
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-        let missing = directory.appendingPathComponent("missing.log", isDirectory: false)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .crash(missing))
-        let body = try String(contentsOf: result.url, encoding: .utf8)
-
-        XCTAssertFalse(result.includedEvidence)
-        XCTAssertTrue(result.url.lastPathComponent.hasPrefix("omniwm-diagnostics-"))
-        XCTAssertTrue(body.hasPrefix("== OmniWM Diagnostics =="))
-        XCTAssertTrue(body.contains("evidenceStatus=unavailable"))
-        XCTAssertFalse(body.contains("unrelated-crash-evidence"))
-        let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertFalse(contents.contains { $0.hasSuffix(".zip") || $0.hasSuffix(".tmp") })
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentWithoutEvidenceContainsFreshSnapshot() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
-
-        let result = try await controller.prepareDiagnosticAttachment(evidence: nil)
-        let body = try String(contentsOf: result.url, encoding: .utf8)
-
-        XCTAssertFalse(result.includedEvidence)
-        XCTAssertTrue(body.hasPrefix("== OmniWM Diagnostics =="))
-        XCTAssertTrue(body.contains("evidenceStatus=not_selected"))
-    }
-
-    @MainActor
-    func testDiagnosticAttachmentUsesSubmissionTimeSettingsBeforeSelectedEvidence() async throws {
-        let directory = try makeDiagnosticsDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let settings = makeSettingsStore()
-        let controller = WMController(settings: settings, diagnosticsDirectory: directory)
-        let trace = directory.appendingPathComponent("omniwm-trace-settings.log", isDirectory: false)
-        try "== Evidence Settings ==\nfollowsMouse = false".write(to: trace, atomically: true, encoding: .utf8)
-        settings.focus.followsMouse = true
-        let result = try await controller.prepareDiagnosticAttachment(evidence: .trace(trace))
-        let body = try String(contentsOf: result.url, encoding: .utf8)
-        let freshSettings = try XCTUnwrap(body.range(of: "followsMouse = true"))
-        let evidenceHeader = try XCTUnwrap(body.range(of: "== Selected Diagnostic Evidence =="))
-        let evidenceSettings = try XCTUnwrap(body.range(of: "followsMouse = false"))
-
-        XCTAssertLessThan(freshSettings.lowerBound, evidenceHeader.lowerBound)
-        XCTAssertLessThan(evidenceHeader.lowerBound, evidenceSettings.lowerBound)
     }
 
     @MainActor
@@ -627,13 +433,25 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
             diagnosticsEventRecorder: diagnosticsEventRecorder
         )
 
-        _ = await coordinator.toggle(desiredState: .active, reportProvider: { "report" })
+        guard case .started = await coordinator.toggle(desiredState: .active, reportProvider: { "report" }) else {
+            return XCTFail("expected capture to start")
+        }
+        let partial = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .first { $0.lastPathComponent.hasSuffix(".partial.log") }
+        )
         recorder.record("release-probe-sentinel")
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
 
         guard case .writeFailed = await coordinator.toggle(desiredState: .inactive, reportProvider: { "report" }) else {
             return XCTFail("expected the final write to fail")
         }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: partial.path))
+        XCTAssertFalse(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                .contains { $0.hasPrefix(".omniwm-trace-") && $0.hasSuffix(".tmp") }
+        )
         XCTAssertFalse(recorder.isStoragePrepared)
         XCTAssertFalse(recorder.isSpareStoragePrepared)
         XCTAssertFalse(diagnosticsEventRecorder.isVerboseStoragePrepared)
@@ -698,6 +516,110 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
         XCTAssertFalse(diagnosticsEventRecorder.isVerboseStoragePrepared)
     }
 
+    @MainActor
+    func testProblemRecordingRequestsScopeValidationUntilItEnds() async throws {
+        let directory = try makeDiagnosticsDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
+        XCTAssertFalse(controller.workspaceManager.scopeValidationRequested)
+
+        guard case .started = await controller.toggleTraceCapture(desiredState: .active) else {
+            return XCTFail("expected the recording to start")
+        }
+        XCTAssertTrue(controller.workspaceManager.scopeValidationRequested)
+
+        guard case let .stopped(artifact) = await controller.toggleTraceCapture(desiredState: .inactive) else {
+            return XCTFail("expected the recording to stop")
+        }
+        XCTAssertFalse(controller.workspaceManager.scopeValidationRequested)
+        let contents = try String(contentsOf: artifact.url, encoding: .utf8)
+        let reports = ["== State At Start ==", "== State At End =="]
+        let settings = contents.components(separatedBy: "== Invariant Check ==\n").dropFirst()
+            .map { $0.components(separatedBy: "\n").first }
+        XCTAssertTrue(reports.allSatisfy(contents.contains))
+        XCTAssertEqual(settings.count, reports.count)
+        XCTAssertTrue(settings.allSatisfy { $0?.hasSuffix("requested=on") == true })
+    }
+
+    @MainActor
+    func testPerformanceCaptureDoesNotRequestScopeValidation() async throws {
+        let directory = try makeDiagnosticsDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let controller = WMController(settings: makeSettingsStore(), diagnosticsDirectory: directory)
+
+        guard case .started = await controller.toggleTraceCapture(desiredState: .active, profile: .performance) else {
+            return XCTFail("expected the performance capture to start")
+        }
+        XCTAssertFalse(controller.workspaceManager.scopeValidationRequested)
+
+        guard case .stopped = await controller.toggleTraceCapture(desiredState: .inactive, profile: .performance)
+        else {
+            return XCTFail("expected the performance capture to stop")
+        }
+        XCTAssertFalse(controller.workspaceManager.scopeValidationRequested)
+    }
+
+    @MainActor
+    func testReportChecksTheSnapshotItPrints() throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "InvariantCheckReport")
+        let workspaceId = try XCTUnwrap(
+            WindowAdmissionTestSupport.workspace(named: "1", layoutType: .niri, controller: controller)
+        )
+        controller.enableNiriLayout()
+        let engine = try XCTUnwrap(controller.niriEngine)
+        let registered = WindowToken(pid: 874_301, windowId: 874_302)
+        _ = WindowAdmissionTestSupport.track(registered, in: workspaceId, controller: controller)
+        let registeredNode = engine.addWindow(token: registered, to: workspaceId, afterSelection: nil)
+        let setting = "scope-validation=\(WorldStore.validatesScopesByDefault ? "on" : "off") requested=off"
+        XCTAssertEqual(try invariantCheck(in: controller), "\(setting)\nclean")
+
+        let stray = WindowToken(pid: registered.pid, windowId: registered.windowId + 1)
+        _ = engine.addWindow(token: stray, to: workspaceId, afterSelection: registeredNode.id)
+        defer {
+            controller.workspaceManager.withEngineMutationScope(in: workspaceId) {
+                engine.removeWindow(token: stray, in: workspaceId)
+            }
+        }
+
+        let manager = controller.workspaceManager
+        let traceBefore = manager.reconcileTraceDump()
+        let countsBefore = manager.invariantViolationCountsDump()
+        let check = try invariantCheck(in: controller)
+        XCTAssertTrue(check.hasPrefix("\(setting)\nlayout_token_missing "))
+        XCTAssertTrue(check.contains(String(describing: stray)))
+        XCTAssertEqual(manager.reconcileTraceDump(), traceBefore)
+        XCTAssertEqual(manager.invariantViolationCountsDump(), countsBefore)
+    }
+
+    func testInvariantCheckNamesTheSettingAndEachViolation() {
+        var focus = FocusSessionSnapshot()
+        focus.pendingManagedFocus = PendingManagedFocusSnapshot(
+            token: nil, workspaceId: nil, monitorId: nil, requestId: 1
+        )
+        let snapshot = ReconcileSnapshot(
+            topologyProfile: TopologyProfile(sortedMonitors: []), focusSession: focus, windows: []
+        )
+        let violations = InvariantChecks.validate(snapshot: snapshot)
+        XCTAssertFalse(violations.isEmpty)
+
+        let unchecked = ReconcileDebugDump.invariantCheck(snapshot, validatesEveryScope: false, requested: false)
+        let requested = ReconcileDebugDump.invariantCheck(snapshot, validatesEveryScope: true, requested: true)
+
+        XCTAssertEqual(
+            unchecked.components(separatedBy: "\n"),
+            ["scope-validation=off requested=off"] + violations.map { "\($0.code) \($0.message)" }
+        )
+        XCTAssertEqual(requested.components(separatedBy: "\n").first, "scope-validation=on requested=on")
+    }
+
+    @MainActor
+    private func invariantCheck(in controller: WMController) throws -> String {
+        let report = RuntimeDiagnosticsReport.build(controller, traceLimit: 0)
+        let parts = report.components(separatedBy: "== Invariant Check ==\n")
+        XCTAssertEqual(parts.count, 2)
+        return try XCTUnwrap(parts.last?.components(separatedBy: "\n\n== ").first)
+    }
+
     private func makeDiagnosticsDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("OmniWMDiagnosticsCapture-\(UUID().uuidString)", isDirectory: true)
@@ -728,14 +650,6 @@ final class DiagnosticsTraceCaptureTests: XCTestCase {
             ),
             autosaveEnabled: false
         )
-    }
-
-    private var selectedEvidenceLimit: Int {
-        8 * 1024 * 1024
-    }
-
-    private var selectedEvidenceTruncationMarker: Data {
-        Data("\n\n== Selected Diagnostic Evidence Truncated ==\n".utf8)
     }
 }
 

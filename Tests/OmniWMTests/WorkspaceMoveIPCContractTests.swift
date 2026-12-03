@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 @testable import OmniWMCtl
 import OmniWMIPC
 import XCTest
@@ -130,15 +131,12 @@ final class WorkspaceMoveIPCContractTests: XCTestCase {
             )
         )
 
-        for shell in CLIShell.allCases {
-            let script = CLICompletionGenerator.script(for: shell)
-            XCTAssertTrue(script.contains("move-to-monitor"))
-            XCTAssertTrue(script.contains("--force"))
-            XCTAssertTrue(script.contains("left"))
-            XCTAssertTrue(script.contains("right"))
-            XCTAssertTrue(script.contains("up"))
-            XCTAssertTrue(script.contains("down"))
-        }
+        XCTAssertTrue(CLICompletionSelector.suggestions(words: ["omniwmctl", "workspace", ""])
+            .contains("move-to-monitor"))
+        XCTAssertEqual(
+            Set(CLICompletionSelector.suggestions(words: ["omniwmctl", "workspace", "move-to-monitor", "S", ""])),
+            Set(["left", "right", "up", "down", "--force"])
+        )
     }
 
     func testRenameWireShapeIsPreserved() throws {
@@ -217,85 +215,47 @@ final class WorkspaceMoveIPCContractTests: XCTestCase {
     func testHelpAndCompletionsExposeWorkspaceRenameContract() {
         XCTAssertTrue(CLIParser.usageText.contains("omniwmctl workspace rename <workspace> <display-name>"))
 
-        for shell in CLIShell.allCases {
-            XCTAssertTrue(CLICompletionGenerator.script(for: shell).contains("rename"))
-        }
+        XCTAssertTrue(CLICompletionSelector.suggestions(words: ["omniwmctl", "workspace", ""]).contains("rename"))
     }
 
     func testWorkspaceMoveCompletionsTrackNonFlagPositionals() throws {
         for shell in [CLIShell.zsh, .bash] {
-            for completionCase in workspaceMoveCompletionCases {
-                XCTAssertEqual(
-                    Set(try workspaceMoveCompletions(
-                        shell: shell,
-                        arguments: completionCase.arguments
-                    )),
-                    completionCase.expected,
-                    "\(shell.rawValue): \(completionCase.arguments)"
-                )
-            }
+            try assertWorkspaceMoveCompletions(shell: shell)
         }
     }
 
     func testNuWorkspaceMoveCompletionsTrackNonFlagPositionals() throws {
-        for completionCase in workspaceMoveCompletionCases {
-            let completions = try workspaceMoveCompletions(shell: .nu, arguments: completionCase.arguments)
-            XCTAssertEqual(
-                Set(completions),
-                completionCase.expected,
-                "nu: \(completionCase.arguments)"
-            )
-        }
+        try assertWorkspaceMoveCompletions(shell: .nu)
     }
 
     func testFishWorkspaceMoveCompletionsTrackNonFlagPositionals() throws {
-        guard fishExecutablePath() != nil else {
-            throw XCTSkip("Fish is not installed")
-        }
-
-        for completionCase in workspaceMoveCompletionCases {
-            XCTAssertEqual(
-                Set(try workspaceMoveCompletions(
-                    shell: .fish,
-                    arguments: completionCase.arguments
-                )),
-                completionCase.expected,
-                "fish: \(completionCase.arguments)"
-            )
-        }
+        try assertWorkspaceMoveCompletions(shell: .fish)
     }
 
     func testBashAndZshScratchpadCompletionsSeparateActionsFromSlots() throws {
-        let slots = Set((1 ... 10).map(String.init))
+        let slots = Set(IPCScratchpadSlots.range.map(String.init))
         for shell in [CLIShell.zsh, .bash] {
-            XCTAssertEqual(
-                Set(try shellCompletions(shell: shell, arguments: "command scratchpad")),
-                ["assign", "toggle"],
-                shell.rawValue
+            let results = try shellCompletions(
+                shell: shell,
+                arguments: ["command scratchpad", "command scratchpad assign", "command scratchpad toggle"]
             )
-            for action in ["assign", "toggle"] {
-                XCTAssertEqual(
-                    Set(try shellCompletions(shell: shell, arguments: "command scratchpad \(action)")),
-                    slots,
-                    "\(shell.rawValue): \(action)"
-                )
-            }
+            XCTAssertEqual(Set(results[0]), ["assign", "toggle"], shell.rawValue)
+            XCTAssertEqual(Set(results[1]), slots, "\(shell.rawValue): assign")
+            XCTAssertEqual(Set(results[2]), slots, "\(shell.rawValue): toggle")
         }
     }
 
     func testFishScratchpadCompletionsSeparateActionsFromSlots() throws {
-        guard fishExecutablePath() != nil else {
-            throw XCTSkip("Fish is not installed")
-        }
-
-        let slots = Set((1 ... 10).map(String.init))
-        let root = Set(try shellCompletions(shell: .fish, arguments: "command scratchpad"))
+        let slots = Set(IPCScratchpadSlots.range.map(String.init))
+        let results = try shellCompletions(
+            shell: .fish,
+            arguments: ["command scratchpad", "command scratchpad assign", "command scratchpad toggle"]
+        )
+        let root = Set(results[0])
         XCTAssertTrue(Set(["assign", "toggle"]).isSubset(of: root))
         XCTAssertTrue(root.isDisjoint(with: slots))
-        for action in ["assign", "toggle"] {
-            let completions = Set(try shellCompletions(shell: .fish, arguments: "command scratchpad \(action)"))
-            XCTAssertTrue(slots.isSubset(of: completions), action)
-        }
+        XCTAssertTrue(slots.isSubset(of: Set(results[1])), "assign")
+        XCTAssertTrue(slots.isSubset(of: Set(results[2])), "toggle")
     }
 
     func testNoChangeRendering() throws {
@@ -308,30 +268,23 @@ final class WorkspaceMoveIPCContractTests: XCTestCase {
         XCTAssertEqual(String(decoding: output.data, as: UTF8.self), "ignored: no_change\n")
     }
 
-    func testWorkspaceAssignmentConflictRendering() throws {
-        let response = IPCResponse.failure(
-            id: "move",
-            kind: .workspace,
-            code: .workspaceAssignmentConflict
-        )
-        let output = try CLIRenderer.responseOutput(response, format: .text)
+    func testWorkspaceConflictRendering() throws {
+        let cases: [(IPCErrorCode, String)] = [
+            (.workspaceAssignmentConflict, "error: workspace_assignment_conflict\n"),
+            (.workspaceStateConflict, "error: workspace_state_conflict\n")
+        ]
+        for (code, expected) in cases {
+            let response = IPCResponse.failure(
+                id: "move",
+                kind: .workspace,
+                code: code
+            )
+            let output = try CLIRenderer.responseOutput(response, format: .text)
 
-        XCTAssertEqual(CLIRenderer.exitCode(for: response), .rejected)
-        XCTAssertEqual(output.destination, .standardOutput)
-        XCTAssertEqual(String(decoding: output.data, as: UTF8.self), "error: workspace_assignment_conflict\n")
-    }
-
-    func testWorkspaceStateConflictRendering() throws {
-        let response = IPCResponse.failure(
-            id: "move",
-            kind: .workspace,
-            code: .workspaceStateConflict
-        )
-        let output = try CLIRenderer.responseOutput(response, format: .text)
-
-        XCTAssertEqual(CLIRenderer.exitCode(for: response), .rejected)
-        XCTAssertEqual(output.destination, .standardOutput)
-        XCTAssertEqual(String(decoding: output.data, as: UTF8.self), "error: workspace_state_conflict\n")
+            XCTAssertEqual(CLIRenderer.exitCode(for: response), .rejected)
+            XCTAssertEqual(output.destination, .standardOutput)
+            XCTAssertEqual(String(decoding: output.data, as: UTF8.self), expected)
+        }
     }
 
     private func parseWorkspaceRequest(_ arguments: [String]) throws -> IPCWorkspaceRequest {
@@ -342,79 +295,26 @@ final class WorkspaceMoveIPCContractTests: XCTestCase {
         return request
     }
 
-    private func workspaceMoveCompletions(shell: CLIShell, arguments: String) throws -> [String] {
-        try shellCompletions(shell: shell, arguments: "workspace move-to-monitor \(arguments)")
+    private func assertWorkspaceMoveCompletions(shell: CLIShell) throws {
+        let cases = workspaceMoveCompletionCases
+        let results = try shellCompletions(
+            shell: shell,
+            arguments: cases.map { "workspace move-to-monitor \($0.arguments)" }
+        )
+        for (completions, completionCase) in zip(results, cases) {
+            XCTAssertEqual(Set(completions), completionCase.expected, "\(shell.rawValue): \(completionCase.arguments)")
+        }
     }
 
-    private func shellCompletions(shell: CLIShell, arguments: String) throws -> [String] {
-        let argumentCount = arguments.split(separator: " ").count
-        let words = "omniwmctl \(arguments) ''"
-        let generatedScript = CLICompletionGenerator.script(for: shell)
-        let script: String
-        let executable: String
-
-        switch shell {
-        case .zsh:
-            executable = "/bin/zsh"
-            script = """
-            function compadd {
-              if [[ "$1" == "--" ]]; then
-                shift
-              fi
-              print -rl -- "$@"
-            }
-            words=(\(words))
-            CURRENT=\(argumentCount + 2)
-            \(generatedScript)
-            true
-            """
-        case .bash:
-            executable = "/bin/bash"
-            script = """
-            \(generatedScript)
-            COMP_WORDS=(\(words))
-            COMP_CWORD=\(argumentCount + 1)
-            _omniwmctl
-            printf '%s\\n' "${COMPREPLY[@]}"
-            """
-        case .fish:
-            guard let fishExecutable = fishExecutablePath() else {
-                throw XCTSkip("Fish is not installed")
-            }
-            executable = fishExecutable
-            script = """
-            \(generatedScript)
-            complete -C "omniwmctl \(arguments) "
-            """
-        case .nu:
-            return try NuCompletionTestSupport.completions("omniwmctl \(arguments) ")
+    private func shellCompletions(shell: CLIShell, arguments: [String]) throws -> [[String]] {
+        if shell == .nu {
+            return try NuCompletionTestSupport.completions(arguments.map { "omniwmctl \($0) " })
         }
-
-        let process = Process()
-        let standardOutput = Pipe()
-        let standardError = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = ["-c", script]
-        process.standardOutput = standardOutput
-        process.standardError = standardError
-
-        try process.run()
-        process.waitUntilExit()
-
-        let output = standardOutput.fileHandleForReading.readDataToEndOfFile()
-        let error = standardError.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            throw TestFailure.shellFailure(
-                process.terminationStatus,
-                String(decoding: error, as: UTF8.self)
+        return try arguments.map {
+            try CLICompletionTestSupport.complete(
+                shell: shell, words: ["omniwmctl"] + $0.split(separator: " ").map(String.init) + [""]
             )
         }
-
-        return String(decoding: output, as: UTF8.self)
-            .split(separator: "\n")
-            .compactMap { line in
-                line.split(separator: "\t", maxSplits: 1).first.map(String.init)
-            }
     }
 
     private var workspaceMoveCompletionCases: [(arguments: String, expected: Set<String>)] {
@@ -440,17 +340,7 @@ final class WorkspaceMoveIPCContractTests: XCTestCase {
         ]
     }
 
-    private func fishExecutablePath() -> String? {
-        let paths = ProcessInfo.processInfo.environment["PATH"]?
-            .split(separator: ":")
-            .map { String($0) } ?? []
-        return paths
-            .map { URL(fileURLWithPath: $0).appendingPathComponent("fish").path }
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
     private enum TestFailure: Error {
         case unexpectedPayload
-        case shellFailure(Int32, String)
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -9,6 +9,7 @@ struct OffsetTransition: Equatable {
         case jump
         case spring(SpringConfig)
         case deceleration
+        case edgeScroll(speed: CGFloat)
     }
 
     var rebaseDelta: CGFloat = 0
@@ -20,9 +21,13 @@ struct ViewportState: Equatable {
 
     var viewOffset: CGFloat = 0.0
 
+    var preservesGestureOffset = false
+
     var offsetTransition = OffsetTransition()
 
     var selectedNodeId: NodeId?
+
+    var clickFocusedNodeId: NodeId?
 
     var viewOffsetToRestore: CGFloat?
 
@@ -35,7 +40,8 @@ extension ViewportState {
     var hasPendingOffsetAnimation: Bool {
         switch offsetTransition.kind {
         case .spring,
-             .deceleration: true
+             .deceleration,
+             .edgeScroll: true
         default: false
         }
     }
@@ -59,6 +65,11 @@ extension ViewportState {
     mutating func decelerateOffset(to offset: CGFloat) {
         viewOffset = offset
         offsetTransition.kind = .deceleration
+    }
+
+    mutating func edgeScrollOffset(to limit: CGFloat, speed: CGFloat) {
+        viewOffset = limit
+        offsetTransition.kind = .edgeScroll(speed: speed)
     }
 
     mutating func clearOffsetTransition() {

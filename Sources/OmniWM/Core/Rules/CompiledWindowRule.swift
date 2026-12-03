@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -50,6 +50,11 @@ struct CompiledWindowRule {
         }
     }
 
+    func outranks(_ other: CompiledWindowRule) -> Bool {
+        rule.specificity > other.rule.specificity
+            || (rule.specificity == other.rule.specificity && order < other.order)
+    }
+
     var explicitlyIncludesNonstandardSurface: Bool {
         rule.effectiveLayoutAction != .auto
             && nonEmpty(rule.axRole) != nil
@@ -57,10 +62,20 @@ struct CompiledWindowRule {
     }
 
     func matches(_ facts: WindowRuleFacts) -> Bool {
-        guard matchesApp(bundleId: facts.ax.bundleId, appName: facts.appName) else { return false }
+        matches(
+            bundleId: facts.ax.bundleId, appName: facts.appName, title: facts.ax.title,
+            role: facts.ax.role, subrole: facts.ax.subrole
+        )
+    }
+
+    func matches(
+        bundleId: borrowing String?, appName: borrowing String?, title: String?,
+        role: borrowing String?, subrole: borrowing String?
+    ) -> Bool {
+        guard matchesApp(bundleId: bundleId, appName: appName) else { return false }
 
         if let titleSubstring = nonEmpty(rule.titleSubstring) {
-            guard let title = facts.ax.title,
+            guard let title,
                   title.localizedCaseInsensitiveContains(titleSubstring)
             else {
                 return false
@@ -68,18 +83,18 @@ struct CompiledWindowRule {
         }
 
         if let titleRegex {
-            guard let title = facts.ax.title else { return false }
+            guard let title else { return false }
             let range = NSRange(title.startIndex..., in: title)
             guard titleRegex.firstMatch(in: title, range: range) != nil else {
                 return false
             }
         }
 
-        if let axRole = nonEmpty(rule.axRole), facts.ax.role != axRole {
+        if let axRole = nonEmpty(rule.axRole), role != axRole {
             return false
         }
 
-        if let axSubrole = nonEmpty(rule.axSubrole), facts.ax.subrole != axSubrole {
+        if let axSubrole = nonEmpty(rule.axSubrole), subrole != axSubrole {
             return false
         }
 
@@ -100,15 +115,11 @@ struct CompiledWindowRule {
         invalidRegexMessagesByRuleId: inout [UUID: String]
     ) -> CompiledWindowRule? {
         let titleRegex: NSRegularExpression?
-        if let pattern = rule.titleRegex, !pattern.isEmpty {
-            do {
-                titleRegex = try NSRegularExpression(pattern: pattern)
-            } catch {
-                invalidRegexMessagesByRuleId[rule.id] = error.localizedDescription
-                return nil
-            }
-        } else {
-            titleRegex = nil
+        do {
+            titleRegex = try compileTitleRegex(rule.titleRegex)
+        } catch {
+            invalidRegexMessagesByRuleId[rule.id] = error.localizedDescription
+            return nil
         }
 
         return CompiledWindowRule(
@@ -117,6 +128,11 @@ struct CompiledWindowRule {
             titleRegex: titleRegex,
             order: order
         )
+    }
+
+    nonisolated static func compileTitleRegex(_ pattern: String?) throws -> NSRegularExpression? {
+        guard let pattern, !pattern.isEmpty else { return nil }
+        return try NSRegularExpression(pattern: pattern)
     }
 
     static func makeBuiltInRules() -> [CompiledWindowRule] {
@@ -136,8 +152,6 @@ struct CompiledWindowRule {
                 )
             )
         }
-
-        appendPictureInPictureRules(to: &rules)
 
         for subrole in [kAXStandardWindowSubrole as String, kAXUnknownSubrole as String] {
             rules.append(
@@ -170,44 +184,5 @@ struct CompiledWindowRule {
         )
 
         return rules
-    }
-
-    private static func appendPictureInPictureRules(to rules: inout [CompiledWindowRule]) {
-        let pictureInPicturePattern = "^Picture-in-Picture$"
-        let pictureInPictureRegex: NSRegularExpression
-        do {
-            pictureInPictureRegex = try NSRegularExpression(pattern: pictureInPicturePattern)
-        } catch {
-            preconditionFailure("Invalid built-in Picture-in-Picture pattern: \(error)")
-        }
-
-        let pipRules: [AppRule] = [
-            AppRule(
-                bundleId: "org.mozilla.firefox",
-                titleRegex: pictureInPicturePattern,
-                axRole: kAXWindowRole as String,
-                axSubrole: kAXStandardWindowSubrole as String,
-                layout: .float
-            ),
-            AppRule(
-                bundleId: "app.zen-browser.zen",
-                titleRegex: pictureInPicturePattern,
-                axRole: kAXWindowRole as String,
-                axSubrole: kAXStandardWindowSubrole as String,
-                layout: .float
-            )
-        ]
-
-        let pipOffset = rules.count
-        for (index, rule) in pipRules.enumerated() {
-            rules.append(
-                CompiledWindowRule(
-                    rule: rule,
-                    source: .builtIn("browserPictureInPicture"),
-                    titleRegex: pictureInPictureRegex,
-                    order: pipOffset + index
-                )
-            )
-        }
     }
 }

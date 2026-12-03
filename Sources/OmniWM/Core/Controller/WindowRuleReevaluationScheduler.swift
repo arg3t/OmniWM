@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -8,9 +8,13 @@ import Foundation
 final class WindowRuleReevaluationScheduler {
     private weak var controller: WMController?
     private var pendingWindowRuleReevaluationTask: Task<Void, Never>?
-    private var pendingWindowRuleReevaluationTargets: Set<WindowRuleReevaluationTarget> = []
+    private(set) var pendingWindowRuleReevaluationTargets: Set<WindowRuleReevaluationTarget> = []
     private var pendingWindowRuleReevaluationGeneration: UInt64 = 0
     private let reevaluate: (WMController, Set<WindowRuleReevaluationTarget>) async -> WindowRuleReevaluationOutcome
+    var pidInventoryForTests: ((pid_t) async -> [AXWindowRef])?
+    var axWindowRefProvider: (WindowToken) -> AXWindowRef? = { token in
+        AXWindowService.axWindowRef(for: UInt32(token.windowId), pid: token.pid)
+    }
 
     init(
         controller: WMController,
@@ -61,12 +65,13 @@ final class WindowRuleReevaluationScheduler {
                 return
             }
             let targets = self.pendingWindowRuleReevaluationTargets
-            self.pendingWindowRuleReevaluationTargets.removeAll()
             let outcome = await self.reevaluate(controller, targets)
             guard !Task.isCancelled, self.pendingWindowRuleReevaluationGeneration == generation else { return }
             self.pendingWindowRuleReevaluationTask = nil
             if outcome.stale {
                 self.schedule(targets: targets)
+            } else {
+                self.pendingWindowRuleReevaluationTargets.removeAll()
             }
         }
     }

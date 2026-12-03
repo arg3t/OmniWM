@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
@@ -64,5 +64,21 @@ final class MonitorConfigurationSettings {
 
     func storeRoutingLayout(_ layout: [MonitorRoutingSettings], for monitors: [Monitor]) {
         MonitorRouting.store(layout, for: monitors, in: &arrangements)
+    }
+}
+
+extension SettingsStore {
+    func applyMonitorSetup(
+        routingSettings: [MonitorRoutingSettings],
+        monitors: [Monitor],
+        mouseWarpEnabled: Bool,
+        workspaceConfigurations: [WorkspaceConfiguration]
+    ) {
+        self.monitors.storeRoutingLayout(routingSettings, for: monitors)
+        self.monitors.routingMode = .custom
+        self.pointer.enabled = mouseWarpEnabled
+        if workspaces.configurations != workspaceConfigurations {
+            workspaces.configurations = workspaceConfigurations
+        }
     }
 }

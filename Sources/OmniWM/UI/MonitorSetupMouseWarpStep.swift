@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -28,6 +28,7 @@ struct MonitorSetupMouseWarpStep: View {
                         MonitorSetupBadge(text: String(localized: "Recommended"))
                     }
                 }
+                .settingsField(.mouseWarpEnabled)
 
                 Text(
                     "When the pointer reaches a display edge, OmniWM moves it to the matching edge of the neighboring display."

@@ -9,18 +9,23 @@ sidebar:
 
 Hidden Bar conceals selected menu-bar icons and lets you reach them from a panel:
 
-- Pick the apps to hide in **Settings → Hidden Bar**.
-- Right-click (or Option-click) the OmniWM menu bar icon to open the Hidden Icons Bar; click an icon to reveal and use it.
+- Pick the apps to hide in **Settings → Menu Bar → Hidden Bar**.
+- Hidden Bar runs while the workspace bar is on; turning the bar off shows the hidden icons again.
+- Right-click (or Option-click) the OmniWM menu bar icon to open the Hidden Icons Bar. Click an app icon to open its menu in an OmniShell dropdown beneath that icon. The icon strip stays open; apps without a menu retain their native activation behavior.
+- Menu checkmarks, shortcuts, disabled commands and submenus are preserved. Click a submenu to enter it and **Back** to return. Click outside or press Escape to dismiss the strip and menu.
 - Revealed icons re-hide automatically after a configurable interval — 5 seconds by default.
 - An optional global hotkey is available and starts unassigned.
+- The panel is drawn by the `hidden-bar` [OmniShell](/omnishell/configuration/bars-drawers/#hidden-bar-menus) widget and can be navigated with Tab and the arrow keys.
 
 :::caution
-Concealment requires macOS 27 or later; core window management supports macOS 26.
+Concealment requires macOS 27 or later and Full Disk Access; core window management supports macOS 26. Turn on OmniWM in System Settings → Privacy & Security → Full Disk Access, then quit and reopen OmniWM.
 :::
+
+If you need more features for hiding status bar icons, we recommend [Thaw](https://github.com/thaw-app/Thaw). It also supports macOS 26, where OmniWM's built-in Hidden Bar is unavailable.
 
 ## The status-bar menu
 
-Clicking OmniWM's status bar icon opens a menu of toggle tiles for the behaviors you flip most often:
+Clicking OmniWM's status bar icon opens a menu of toggle tiles for the behaviors you flip most often. **Unreleased — available when building from `main`.** To hide the icon, turn off **Show OmniWM in Menu Bar** in **Settings → Menu Bar**; the OmniWM button on OmniShell bars opens the same menu, and opening OmniWM again brings up Settings.
 
 | Tile | What it does |
 |------|--------------|

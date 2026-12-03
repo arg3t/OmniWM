@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -17,7 +17,8 @@ extension WMController {
         _ token: WindowToken,
         to index: ScratchpadIndex,
         preferredMonitor: Monitor?,
-        focusOrigin: ManagedFocusOrigin = .keyboardOrProgrammatic
+        focusOrigin: ManagedFocusOrigin = .keyboardOrProgrammatic,
+        arrivesQuietly: Bool = false
     ) -> ExternalCommandResult {
         guard let entry = workspaceManager.entry(for: token),
               !isManagedWindowSuspendedForNativeFullscreen(token)
@@ -25,11 +26,13 @@ extension WMController {
             return .notFound
         }
 
+        guard entry.target != .steamUpdater else { return .noChange }
+        guard entry.target.hostedMetadata?.role.parent == nil else { return .attachedWindow }
         if workspaceManager.scratchpadIndex(for: token) == index {
             guard !workspaceManager.isHiddenInCorner(token) else {
                 return .notFound
             }
-            releaseScratchpadWindow(token, entry: entry)
+            releaseScratchpadWindow(token, entry: entry, arrivesQuietly: arrivesQuietly)
             return .executed
         }
 
@@ -39,6 +42,7 @@ extension WMController {
             return .notFound
         }
 
+        axEventHandler.downgradeExplicitRuleApplyRetry(windowId: token.windowId)
         if workspaceManager.setScratchpadMembership(token, to: index) {
             requestWorkspaceBarRefresh()
         }
@@ -69,17 +73,22 @@ extension WMController {
     }
 
     @discardableResult
-    func unassignScratchpadWindows(_ tokens: [WindowToken], on monitorId: Monitor.ID?) -> ExternalCommandResult {
+    func unassignScratchpadWindows(
+        _ tokens: [WindowToken],
+        on monitorId: Monitor.ID?,
+        arrivesQuietly: Bool = false
+    ) -> ExternalCommandResult {
         let entries = tokens.compactMap { token in
             canUnassignScratchpadWindow(token) ? workspaceManager.entry(for: token) : nil
         }
         guard !entries.isEmpty else { return .notFound }
         let hidden = entries.filter { workspaceManager.hiddenState(for: $0.token)?.isScratchpad == true }
         for entry in entries where workspaceManager.hiddenState(for: entry.token)?.isScratchpad != true {
-            releaseScratchpadWindow(entry.token, entry: entry)
+            releaseScratchpadWindow(entry.token, entry: entry, arrivesQuietly: arrivesQuietly)
         }
         guard !hidden.isEmpty else { return .executed }
-        return revealAndReleaseScratchpadWindows(hidden, on: monitorId) || hidden.count < entries.count
+        return revealAndReleaseScratchpadWindows(hidden, on: monitorId, arrivesQuietly: arrivesQuietly)
+            || hidden.count < entries.count
             ? .executed
             : .notFound
     }
@@ -92,7 +101,11 @@ extension WMController {
                 || !workspaceManager.isHiddenInCorner(token))
     }
 
-    private func revealAndReleaseScratchpadWindows(_ entries: [WindowState], on monitorId: Monitor.ID?) -> Bool {
+    private func revealAndReleaseScratchpadWindows(
+        _ entries: [WindowState],
+        on monitorId: Monitor.ID?,
+        arrivesQuietly: Bool
+    ) -> Bool {
         guard let index = entries.first.flatMap({ workspaceManager.scratchpadIndex(for: $0.token) }),
               let target = scratchpadTarget(on: monitorId)
         else {
@@ -111,7 +124,7 @@ extension WMController {
                 else {
                     continue
                 }
-                releaseScratchpadWindow(handle.id, entry: entry)
+                releaseScratchpadWindow(handle.id, entry: entry, arrivesQuietly: arrivesQuietly)
             }
         }
         var revealed = false
@@ -121,6 +134,7 @@ extension WMController {
             monitor: target.monitor,
             revealGroupId: groupId
         ) {
+            axEventHandler.downgradeExplicitRuleApplyRetry(windowId: entry.windowId)
             revealed = true
         }
         guard revealed else {
@@ -131,9 +145,10 @@ extension WMController {
         return true
     }
 
-    private func releaseScratchpadWindow(_ token: WindowToken, entry: WindowState) {
+    private func releaseScratchpadWindow(_ token: WindowToken, entry: WindowState, arrivesQuietly: Bool = false) {
+        axEventHandler.downgradeExplicitRuleApplyRetry(windowId: token.windowId)
         cleanupScratchpadWindowResources(for: token)
-        applyManagedWindowOverride(.forceTile, for: token, entry: entry)
+        applyManagedWindowOverride(.forceTile, for: token, entry: entry, arrivesQuietly: arrivesQuietly)
     }
 
     @discardableResult
@@ -249,18 +264,31 @@ extension WMController {
 
     func reconcileScratchpadMembersAfterAppUnhide(pid: pid_t) {
         for entry in workspaceManager.entries(forPid: pid) {
-            guard let index = workspaceManager.scratchpadIndex(for: entry.token),
-                  workspaceManager.hiddenState(for: entry.token)?.isScratchpad == true,
-                  !isManagedWindowSuspendedForNativeFullscreen(entry.token),
-                  let monitor = workspaceManager.monitor(for: entry.workspaceId) ?? monitorForInteraction()
-            else {
-                continue
-            }
-            if workspaceManager.revealedScratchpadIndex() == index {
-                _ = showScratchpadWindow(entry, on: entry.workspaceId, monitor: monitor)
-            } else {
-                _ = parkScratchpadWindow(entry, monitor: monitor)
-            }
+            reconcileParkedScratchpadMember(entry)
+        }
+    }
+
+    func reconcileDisplayableScratchpadMember(_ token: WindowToken) {
+        guard let entry = workspaceManager.entry(for: token),
+              !workspaceManager.isWindowSuppressedByMacOS(entry)
+        else {
+            return
+        }
+        reconcileParkedScratchpadMember(entry)
+    }
+
+    private func reconcileParkedScratchpadMember(_ entry: WindowState) {
+        guard let index = workspaceManager.scratchpadIndex(for: entry.token),
+              workspaceManager.hiddenState(for: entry.token)?.isScratchpad == true,
+              !isManagedWindowSuspendedForNativeFullscreen(entry.token),
+              let monitor = workspaceManager.monitor(for: entry.workspaceId) ?? monitorForInteraction()
+        else {
+            return
+        }
+        if workspaceManager.revealedScratchpadIndex() == index {
+            _ = showScratchpadWindow(entry, on: entry.workspaceId, monitor: monitor)
+        } else {
+            _ = parkScratchpadWindow(entry, monitor: monitor)
         }
     }
 

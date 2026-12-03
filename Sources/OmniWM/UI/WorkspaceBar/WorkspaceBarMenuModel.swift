@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -13,12 +13,23 @@ enum WorkspaceBarMenuAction: Equatable {
     case moveWindowsToMonitor([WindowToken], Monitor.ID)
     case toggleFloating(WindowToken)
     case summonRight(WindowToken)
+    case windowMark(WindowToken, WindowMarkHotkeyAction)
     case assignToScratchpad(WindowToken, ScratchpadIndex)
     case createAppRule(WindowToken)
     case closeWindow(WindowToken)
     case toggleScratchpad(ScratchpadIndex)
     case focusScratchpadWindow(WindowToken, ScratchpadIndex)
     case unassignScratchpadWindows([WindowToken])
+    case editShellWidget(String, ShellWidgetEdit)
+    case openBarWidgetSettings
+    case openNetworkPermissions(String)
+}
+
+enum ShellWidgetEdit: Equatable {
+    case earlier
+    case later
+    case lane(ShellLane)
+    case remove
 }
 
 indirect enum WorkspaceBarMenuItem: Equatable {
@@ -65,6 +76,8 @@ struct WorkspaceBarWindowMenuTarget: Equatable {
     let isFloating: Bool
     let canMove: Bool
     let canSummon: Bool
+    let canMark: Bool
+    let hasMarks: Bool
 }
 
 struct WorkspaceBarScratchpadMenuTarget: Equatable {
@@ -202,6 +215,17 @@ enum WorkspaceBarMenuBuilder {
                 isEnabled: window.canMove
             ),
             .action(String(localized: "Create App Rule…"), .createAppRule(window.token)),
+            .separator,
+            .action(
+                String(localized: "Mark Window…"),
+                .windowMark(window.token, .set),
+                isEnabled: window.canMark
+            ),
+            .action(
+                String(localized: "Remove Mark…"),
+                .windowMark(window.token, .remove),
+                isEnabled: window.canMark && window.hasMarks
+            ),
             .separator,
             .action(String(localized: "Close Window"), .closeWindow(window.token))
         ]

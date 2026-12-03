@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -114,6 +114,16 @@ extension DwindleLayoutEngine {
         return true
     }
 
+    func seedMovementFramesFromPresentedLeaves(in state: DwindleWorkspaceState, at time: TimeInterval? = nil) {
+        let now = time ?? animationClock?.now() ?? CACurrentMediaTime()
+        for leaf in state.root.collectAllLeaves() {
+            guard let tile = leaf.tile, let frame = leaf.presentedFrame(at: now) else { continue }
+            for member in tile.members where state.pendingMovementFrameSeeds[member.token] == nil {
+                state.pendingMovementFrameSeeds[member.token] = frame
+            }
+        }
+    }
+
     func consumePendingMovementFrameSeeds(
         in workspaceId: WorkspaceDescriptor.ID,
         oldFrames: inout [WindowToken: CGRect],
@@ -189,7 +199,11 @@ extension DwindleLayoutEngine {
         return member
     }
 
-    func cleanupAfterRemoval(_ node: DwindleNode, state: DwindleWorkspaceState) {
+    func cleanupAfterRemoval(
+        _ node: DwindleNode,
+        state: DwindleWorkspaceState,
+        successorToken: WindowToken? = nil
+    ) {
         guard let parent = node.parent, let sibling = node.sibling() else { return }
 
         node.detach()
@@ -207,7 +221,8 @@ extension DwindleLayoutEngine {
         }
 
         if state.selectedNodeId == node.id {
-            state.selectedNodeId = parent.descendToFirstLeaf().id
+            let successor = successorToken.flatMap { state.leafByToken[$0] }
+            state.selectedNodeId = (successor ?? parent.descendToFirstLeaf()).id
         }
 
         let selectionResolves = state.selectedNodeId.flatMap { findNodeById($0, in: state.root) } != nil

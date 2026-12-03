@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -30,18 +30,7 @@ final class StopApplicationReveal {
                 return app.isHidden
             },
             requestUnhide: { app?.unhide() == true },
-            observe: { changed in
-                let center = NSWorkspace.shared.notificationCenter
-                let observer = center.addObserver(
-                    forName: NSWorkspace.didUnhideApplicationNotification, object: nil, queue: .main
-                ) { notification in
-                    guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                          app.processIdentifier == pid
-                    else { return }
-                    Task { @MainActor in changed() }
-                }
-                return { center.removeObserver(observer) }
-            }
+            observe: { WorkspaceEventObservation.observeApplicationVisibility(pid: pid, hidden: false, changed: $0) }
         )
     }
 

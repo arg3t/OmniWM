@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 @MainActor
@@ -76,8 +77,29 @@ struct IPCWorkspaceQueryProjection {
             isCurrent: IPCQuerySelection
                 .include("is-current", in: fields) ? (currentWorkspaceId == descriptor.id) : nil,
             counts: IPCQuerySelection.include("window-counts", in: fields) ? counts : nil,
-            focusedWindowId: IPCQuerySelection.include("focused-window-id", in: fields) ? focusedWindowId : nil
+            focusedWindowId: IPCQuerySelection.include("focused-window-id", in: fields) ? focusedWindowId : nil,
+            columns: columns(for: descriptor)
         )
+    }
+
+    private func columns(for descriptor: WorkspaceDescriptor) -> [IPCWorkspaceColumn]? {
+        guard IPCQuerySelection.include("columns", in: fields),
+              let summary = controller.niriLayoutHandler.columnSummary(for: descriptor.id),
+              let viewport = summary.viewport
+        else { return nil }
+        return viewport.enumerated().map { item in
+            let mode: IPCColumnDisplayMode
+            if let displayModes = summary.displayModes, item.offset < displayModes.count {
+                mode = IPCColumnDisplayMode(displayMode: displayModes[item.offset])
+            } else {
+                mode = .normal
+            }
+            return IPCWorkspaceColumn(
+                index: item.offset + 1,
+                mode: mode,
+                viewport: IPCColumnViewport(relation: item.element)
+            )
+        }
     }
 
     private func matchesWorkspaceQuery(_ descriptor: WorkspaceDescriptor) -> Bool {

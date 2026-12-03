@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -7,6 +7,7 @@ enum InvariantChecks {
     static func validate(snapshot: ReconcileSnapshot) -> [ReconcileInvariantViolation] {
         var violations: [ReconcileInvariantViolation] = []
         var windowByToken: [WindowToken: ReconcileWindowSnapshot] = [:]
+        windowByToken.reserveCapacity(snapshot.windows.count)
         var duplicateTokens: Set<WindowToken> = []
         for window in snapshot.windows where windowByToken.updateValue(window, forKey: window.token) != nil {
             duplicateTokens.insert(window.token)
@@ -276,13 +277,13 @@ extension ReconcileWindowSnapshot {
             )
         }
 
-        if let restoreIntent = self.restoreIntent,
-           restoreIntent.workspaceId != self.workspaceId
+        if let restoreWorkspaceId,
+           restoreWorkspaceId != self.workspaceId
         {
             violations.append(
                 .init(
                     code: "restore_workspace_mismatch",
-                    message: "Restore intent workspace \(restoreIntent.workspaceId.uuidString) does not match entry workspace \(self.workspaceId.uuidString) for \(self.token)."
+                    message: "Restore intent workspace \(restoreWorkspaceId.uuidString) does not match entry workspace \(self.workspaceId.uuidString) for \(self.token)."
                 )
             )
         }
@@ -290,7 +291,7 @@ extension ReconcileWindowSnapshot {
 
     private func validateMonitors(topology: TopologyProfile, violations: inout [ReconcileInvariantViolation]) {
         if let observedMonitorId = self.observedState.monitorId,
-           !topology.displays.contains(where: { $0.displayId == observedMonitorId.displayId })
+           !topology.containsDisplay(observedMonitorId.displayId)
         {
             violations.append(
                 .init(
@@ -301,7 +302,7 @@ extension ReconcileWindowSnapshot {
         }
 
         if let desiredMonitorId = self.desiredState.monitorId,
-           !topology.displays.contains(where: { $0.displayId == desiredMonitorId.displayId })
+           !topology.containsDisplay(desiredMonitorId.displayId)
         {
             violations.append(
                 .init(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -24,6 +24,7 @@ enum CenterFocusedColumn: String, CaseIterable, Codable, Identifiable {
 
 struct WorkingAreaContext {
     var workingFrame: CGRect
+    var singleWindowFrame: CGRect
     var borderSafeFillFrame: CGRect
     var fullscreenLayoutFrame: CGRect
     var viewFrame: CGRect
@@ -31,12 +32,14 @@ struct WorkingAreaContext {
 
     init(
         workingFrame: CGRect,
+        singleWindowFrame: CGRect? = nil,
         borderSafeFillFrame: CGRect? = nil,
         fullscreenLayoutFrame: CGRect? = nil,
         viewFrame: CGRect,
         scale: CGFloat
     ) {
         self.workingFrame = workingFrame
+        self.singleWindowFrame = singleWindowFrame ?? workingFrame
         self.borderSafeFillFrame = borderSafeFillFrame ?? fullscreenLayoutFrame ?? workingFrame
         self.fullscreenLayoutFrame = fullscreenLayoutFrame ?? workingFrame
         self.viewFrame = viewFrame
@@ -44,7 +47,7 @@ struct WorkingAreaContext {
     }
 }
 
-struct Struts {
+struct Struts: Equatable {
     var left: CGFloat = 0
     var right: CGFloat = 0
     var top: CGFloat = 0
@@ -92,10 +95,31 @@ struct NiriRenderStyle {
     )
 }
 
+struct NiriShrinkToFitGeometry: Equatable {
+    let span: CGFloat
+    let gaps: CGFloat
+    let orientation: Monitor.Orientation
+
+    init(_ workingFrame: CGRect, gaps: CGFloat, orientation: Monitor.Orientation) {
+        span = orientation == .horizontal ? workingFrame.width : workingFrame.height
+        self.gaps = gaps
+        self.orientation = orientation
+    }
+}
+
 final class NiriWorkspaceState {
     let root: NiriRoot
     var nodesByToken: [WindowToken: NiriWindow] = [:]
+    var onFullscreenChange: ((WindowToken, Bool) -> Void)?
     var attachedMonitorId: Monitor.ID?
+    var manualWidthColumnCount: Int?
+    var manualHeightColumnCount: Int?
+    var shrinkToFitColumnIds: Set<NodeId> = []
+    var shrinkToFitGeometry: NiriShrinkToFitGeometry?
+    var autoFitRequested = false
+    var autoFitBasis: NiriAutoFitBasis?
+    var fullSpanViewportRestore: NiriFullSpanViewportRestore?
+    var layoutHistory = NiriLayoutHistory()
 
     init(workspaceId: WorkspaceDescriptor.ID) {
         root = NiriRoot(workspaceId: workspaceId)
@@ -107,11 +131,13 @@ final class NiriWorkspaceState {
             return
         }
         nodesByToken[window.token] = window
+        if let onFullscreenChange, window.isFullscreen { onFullscreenChange(window.token, false) }
     }
 
     func unindex(_ window: NiriWindow) {
         if nodesByToken[window.token] === window {
             nodesByToken.removeValue(forKey: window.token)
+            if let onFullscreenChange, window.isFullscreen { onFullscreenChange(window.token, true) }
         }
     }
 }

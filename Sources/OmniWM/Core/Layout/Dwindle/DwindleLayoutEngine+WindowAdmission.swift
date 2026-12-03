@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -77,7 +77,8 @@ extension DwindleLayoutEngine {
         tiles: (new: DwindleTile, existing: DwindleTile?),
         state: DwindleWorkspaceState,
         activeWindowFrame: CGRect?,
-        preselectedDirection: Direction?
+        preselectedDirection: Direction?,
+        splitRatio: CGFloat? = nil
     ) -> DwindleNode {
         let targetRect = leaf.cachedFrame
         let (orientation, newFirst): (DwindleOrientation, Bool)
@@ -94,7 +95,10 @@ extension DwindleLayoutEngine {
         let existingLeaf = DwindleNode(kind: .leaf(tile: tiles.existing))
         let newLeaf = DwindleNode(kind: .leaf(tile: tiles.new))
 
-        leaf.kind = .split(orientation: orientation, ratio: settings.defaultSplitRatio)
+        leaf.kind = .split(
+            orientation: orientation,
+            ratio: settings.clampedRatio(splitRatio ?? settings.defaultSplitRatio)
+        )
         leaf.cachedContentFrame = nil
         leaf.clearAnimations()
         state.tileCount += 1
@@ -122,7 +126,8 @@ extension DwindleLayoutEngine {
               let targetRect,
               let activeFrame = activeWindowFrame
         else {
-            return (aspectOrientation(for: targetRect), false)
+            let orientation = aspectOrientation(for: targetRect)
+            return (orientation, orientation == .vertical)
         }
 
         let targetCenter = targetRect.center
@@ -148,7 +153,7 @@ extension DwindleLayoutEngine {
         if abs(slope) < aspect {
             return (.horizontal, deltaX < 0)
         } else {
-            return (.vertical, deltaY < 0)
+            return (.vertical, deltaY <= 0)
         }
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -26,6 +26,7 @@ enum LayoutOperation: Equatable {
     case windowMovedToWorkspace(token: WindowToken, to: WorkspaceDescriptor.ID)
     case windowSizeChanged(token: WindowToken)
     case windowsSwapped
+    case treeReplaced
 
     var summary: String {
         switch self {
@@ -73,6 +74,8 @@ enum LayoutOperation: Equatable {
             "window_size_changed token=\(token)"
         case .windowsSwapped:
             "windows_swapped"
+        case .treeReplaced:
+            "tree_replaced"
         }
     }
 }

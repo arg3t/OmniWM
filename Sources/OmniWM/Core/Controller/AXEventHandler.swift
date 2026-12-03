@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -23,7 +23,7 @@ final class AXEventHandler {
     var createPlacementContextsByWindowId: [UInt32: WindowCreatePlacementContext] = [:]
     private var pendingManagedReplacementBursts: [ManagedReplacementKey: PendingManagedReplacementBurst] = [:]
     private var pendingManagedReplacementTasks: [ManagedReplacementKey: Task<Void, Never>] = [:]
-    private let ruleReevaluation: WindowRuleReevaluationScheduler
+    let ruleReevaluation: WindowRuleReevaluationScheduler
     var admissionRetryStateByWindowId: [UInt32: AdmissionRetryState] = [:]
     var nextAdmissionRetryGeneration: UInt64 = 1
     var nextAdmissionRetryExecutionOwner: UInt64 = 1
@@ -33,7 +33,7 @@ final class AXEventHandler {
     var terminalFrameFailureStateByWindowId: [Int: TerminalFrameFailureState] = [:]
     var admissionQuarantineByWindowId: [Int: AdmissionQuarantine] = [:]
     var identityAliasesByWindowId: [Int: WindowIdentityAliasHistory] = [:]
-    var previouslyFocusedManagedToken: WindowToken?
+    var focusLossRescans = FocusLossRescans()
     private var windowCloseFocusRecoveryContext: WindowCloseFocusRecoveryContext?
     private var recentMouseFocusIntent: RecentMouseFocusIntent?
     var recentUnmanagedPointerClickExpiresAt: Date?
@@ -41,7 +41,12 @@ final class AXEventHandler {
     private var nextManagedReplacementEventSequence: UInt64 = 0
     var visibleWindowInfoProvider: () -> [WindowServerInfo]
     var windowInfoProvider: (UInt32) -> WindowServerInfo?
-    var windowInfoBatchProvider: (Set<UInt32>) -> [UInt32: WindowServerInfo]?
+    var scriptWindowTitleObserver: ConfigScriptEventObservers?
+    var windowTitleProvider: @MainActor (UInt32) -> String? = { AXWindowService.titlePreferFast(windowId: $0) }
+    var windowInfoBatchProvider: (Set<UInt32>) async throws -> [UInt32: WindowServerInfo]?
+    var createdWindowIdentityProvider: (WindowToken) async throws -> CreatedWindowIdentity = lookupCreatedWindowIdentity
+    var frameObservations = FrameObservations()
+    var lifecycleQueries = LifecycleQueries()
     var windowSubscriptionProvider: ([UInt32]) -> Bool
     var preparedWindowSubscriptionRetainCounts: [UInt32: Int] = [:]
     var windowSubscriptionIdentityRevision: UInt64 = 0
@@ -50,13 +55,13 @@ final class AXEventHandler {
     var lastWindowSubscriptionFailureRevision: UInt64?
     var managedWindowIdentityRebindAcknowledgementProvider:
         ((AXManagedWindowIdentity, AXManagedWindowIdentity) async -> Bool)?
+    var rebindMinimizationProvider: ((AXWindowRef) async -> WindowMinimizationObservation?)?
     var managedWindowIdentityRebindFinalizationProvider:
         ((AXManagedWindowIdentity, AXManagedWindowIdentity) async -> Bool)?
     var managedWindowIdentityRebindTargetIsAliveProvider: ((pid_t) -> Bool)?
-    var frontmostApplicationPIDProvider: () -> pid_t? = {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier
-    }
+    var frontmostApplicationPIDProvider: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
+    var applicationIsHiddenProvider: @MainActor (pid_t) -> Bool = AXEventHandler.nativeApplicationIsHidden
     var applicationIsTerminatedProvider: (pid_t) -> Bool = { pid in
         if AppAXContextRegistry.contexts[pid]?.nsApp.isTerminated == true {
             return true
@@ -75,8 +80,8 @@ final class AXEventHandler {
         windowInfoProvider: @escaping (UInt32) -> WindowServerInfo? = {
             SkyLight.shared.queryWindowInfo($0)
         },
-        windowInfoBatchProvider: @escaping (Set<UInt32>) -> [UInt32: WindowServerInfo]? = {
-            SkyLight.shared.queryWindowInfo(windowIds: $0)
+        windowInfoBatchProvider: @escaping (Set<UInt32>) async throws -> [UInt32: WindowServerInfo]? = {
+            try await SkyLight.shared.queryWindowInfoDeferred(windowIds: $0)
         },
         windowSubscriptionProvider: @escaping ([UInt32]) -> Bool = {
             CGSEventObserver.shared.subscribeToWindows($0)
@@ -91,6 +96,8 @@ final class AXEventHandler {
     }
 
     func cleanup() {
+        cancelLifecycleQueries()
+        cancelFrameObservations()
         resetCreatePlacementContextState()
         resetManagedReplacementState()
         endWindowCloseFocusRecovery(reason: "cleanup")
@@ -113,23 +120,21 @@ extension AXEventHandler {
 
     func hasPendingManagedReplacementDestroy(
         _ token: WindowToken,
-        workspaceId: WorkspaceDescriptor.ID
+        workspaceId: WorkspaceDescriptor.ID,
+        evidence: WindowDestroyEvidence? = nil
     ) -> Bool {
         let key = ManagedReplacementKey(pid: token.pid, workspaceId: workspaceId)
         return pendingManagedReplacementBursts[key]?.destroys.contains {
-            $0.candidate.token == token
+            $0.candidate.token == token && (evidence == nil || $0.candidate.evidence == evidence)
         } == true
     }
 
     func drainDeferredCreatedWindows(
-        spaceIdsForWindow: (UInt32) -> [UInt64] = { SkyLight.shared.spacesForWindow($0) }
+        spaceIdsForWindow: @escaping (UInt32) -> [UInt64] = { SkyLight.shared.spacesForWindow($0) }
     ) {
         guard !deferredCreatedWindowOrder.isEmpty else { return }
 
         let deferredWindowIds = deferredCreatedWindowOrder
-        deferredCreatedWindowOrder.removeAll()
-        deferredCreatedWindowIds.removeAll()
-
         for windowId in deferredWindowIds {
             guard let controller else { return }
             processDeferredCreatedWindow(windowId, controller: controller, spaceIdsForWindow: spaceIdsForWindow)
@@ -271,16 +276,16 @@ extension AXEventHandler {
             )
         )
         controller.scratchpadStacking.noteScratchpadStackingAppActivation(pid: pid, source: source)
-        let observationGeneration: UInt64
         if let causalGeneration {
-            observationGeneration = causalGeneration
-        } else {
-            observationGeneration = nextActivationObservationGeneration
-            nextActivationObservationGeneration &+= 1
-            latestActivationObservationGeneration = observationGeneration
+            return causalGeneration
         }
+        invalidateActivationObservations()
+        return latestActivationObservationGeneration
+    }
 
-        return observationGeneration
+    func invalidateActivationObservations() {
+        latestActivationObservationGeneration = nextActivationObservationGeneration
+        nextActivationObservationGeneration &+= 1
     }
 
     func isCurrentFocusedAdmissionContinuation(
@@ -347,13 +352,9 @@ extension AXEventHandler {
         return candidate.structuralReplacementMatch?.source == .pendingDestroy
     }
 
-    func enqueueManagedReplacementCreate(_ candidate: PreparedCreate) {
-        enqueueManagedReplacementCreate(candidate, focusedActivation: nil)
-    }
-
     func enqueueManagedReplacementCreate(
         _ candidate: PreparedCreate,
-        focusedActivation: PendingFocusedManagedActivation?
+        focusedActivation: PendingFocusedManagedActivation? = nil
     ) {
         guard let policy = managedReplacementCorrelationPolicy(for: candidate.replacementMetadata) else { return }
         recordDeferredManagedReplacementCreate(candidate)

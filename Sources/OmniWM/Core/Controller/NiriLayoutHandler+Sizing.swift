@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -7,161 +7,128 @@ import QuartzCore
 
 extension NiriLayoutHandler {
     func toggleFullscreen() {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let currentNode = engine.findNode(by: currentId, in: wsId),
-                  let windowNode = currentNode as? NiriWindow
-            else { return }
-
-            engine.toggleFullscreen(windowNode, motion: motion, state: &state)
+        performWindowSizing(on: .focused, focusesWindowAfterLayout: true) { engine, windowNode, context, state in
+            engine.toggleFullscreen(windowNode, motion: context.motion, state: &state)
             if windowNode.sizingMode == .normal {
-                engine.recoverSettledCoverage(
-                    context: .init(
-                        workspaceId: wsId,
-                        motion: motion,
-                        workingFrame: workingFrame,
-                        gaps: gaps,
-                        orientation: orientation
-                    ),
-                    state: &state
-                )
+                engine.recoverSettledCoverage(context: context, state: &state)
             }
-
-            recordLayoutOperation(.fullscreenToggled(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+            return .fullscreenToggled(token: windowNode.token)
         }
     }
 
     func cycleSize(forward: Bool) {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow,
-                  let column = engine.findColumn(containing: windowNode, in: wsId)
-            else { return }
-
-            engine.toggleContainerPrimarySpan(
-                column,
-                forwards: forward,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
-                state: &state
-            )
-            recordLayoutOperation(.containerPrimarySpanChanged, in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+        performWindowSizing(on: .focused) { engine, windowNode, context, state in
+            guard let column = engine.findColumn(containing: windowNode, in: context.workspaceId) else { return nil }
+            fittingVisibleColumns(around: column, engine: engine, context: context, state: &state) { state in
+                engine.cycleColumnSpanAroundCentre(column, forwards: forward, context: context, state: &state)
+            }
+            return .containerPrimarySpanChanged
         }
     }
 
-    func cycleWindowPrimarySpan(forward: Bool) {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow
-            else { return }
-
-            engine.toggleWindowPrimarySpan(
-                windowNode,
-                forwards: forward,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
-                state: &state
-            )
-            recordLayoutOperation(.windowSizeChanged(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+    @discardableResult
+    func cycleContainerPrimarySpan(forward: Bool, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, state in
+            guard let column = engine.findColumn(containing: windowNode, in: context.workspaceId) else { return nil }
+            fittingVisibleColumns(around: column, engine: engine, context: context, state: &state) { state in
+                engine.toggleContainerPrimarySpan(column, forwards: forward, context: context, state: &state)
+            }
+            return .containerPrimarySpanChanged
         }
     }
 
-    func cycleWindowSecondarySpan(forward: Bool) {
-        withNiriWorkspaceContext { engine, wsId, _, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow
-            else { return }
+    @discardableResult
+    func cycleWindowPrimarySpan(forward: Bool, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, state in
+            fittingVisibleColumns(
+                around: engine.findColumn(containing: windowNode, in: context.workspaceId),
+                engine: engine,
+                context: context,
+                state: &state
+            ) { state in
+                engine.toggleWindowPrimarySpan(windowNode, forwards: forward, context: context, state: &state)
+            }
+            return .windowSizeChanged(token: windowNode.token)
+        }
+    }
 
+    private func fittingVisibleColumns(
+        around column: @autoclosure () -> NiriContainer?,
+        engine: NiriLayoutEngine,
+        context: NiriInteractionContext,
+        state: inout ViewportState,
+        _ resize: (inout ViewportState) -> Void
+    ) {
+        guard engine.shrinkToFit, let column = column() else { return resize(&state) }
+        var onScreen = engine.onScreenProjectedColumns(
+            in: context.workspaceId, state: state, geometry: context.sizingGeometry
+        )
+        resize(&state)
+        guard !onScreen.isEmpty else { return }
+        Self.keepVisibleContainersRun(
+            in: &onScreen,
+            around: column,
+            visibleCount: engine.effectiveVisibleContainerCount(in: context.workspaceId)
+        )
+        engine.shrinkVisibleColumnsToFit(around: column, onScreen: onScreen, context: context, state: &state)
+    }
+
+    private nonisolated static func keepVisibleContainersRun(
+        in onScreen: inout [NiriProjectedColumn],
+        around column: NiriContainer,
+        visibleCount: Int
+    ) {
+        guard onScreen.count > visibleCount, visibleCount > 0 else { return }
+        var index = 0
+        while index < onScreen.count, onScreen[index].column !== column {
+            index += 1
+        }
+        guard index < onScreen.count else { return }
+        let start = min(max(0, index - visibleCount + 1), onScreen.count - visibleCount)
+        onScreen.removeSubrange((start + visibleCount)...)
+        onScreen.removeSubrange(..<start)
+    }
+
+    @discardableResult
+    func cycleWindowSecondarySpan(forward: Bool, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, _ in
             engine.toggleWindowSecondarySpan(
                 windowNode,
                 forwards: forward,
-                in: wsId,
+                in: context.workspaceId,
                 geometry: NiriSizingGeometry(
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
+                    workingFrame: context.workingFrame,
+                    gaps: context.gaps,
+                    orientation: context.orientation
                 )
             )
-            recordLayoutOperation(.windowSizeChanged(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+            return .windowSizeChanged(token: windowNode.token)
         }
     }
 
-    func toggleContainerFullPrimarySpan() {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow,
-                  let column = engine.findColumn(containing: windowNode, in: wsId)
-            else { return }
-
-            engine.toggleContainerFullPrimarySpan(
-                column,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
-                state: &state
-            )
-            recordLayoutOperation(.containerPrimarySpanChanged, in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+    @discardableResult
+    func toggleContainerFullPrimarySpan(target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, state in
+            guard let column = engine.findColumn(containing: windowNode, in: context.workspaceId) else { return nil }
+            let scrolling = controller?.workspaceManager.animationDriver.hasGesture(in: context.workspaceId) == true
+            engine.toggleContainerFullPrimarySpan(column, context: context, state: &state, restoresViewport: !scrolling)
+            return .containerPrimarySpanChanged
         }
     }
 
     func expandContainerToAvailablePrimarySpan() {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow,
-                  let column = engine.findColumn(containing: windowNode, in: wsId)
-            else { return }
-
-            engine.expandContainerToAvailablePrimarySpan(
-                column,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
-                state: &state
-            )
-            recordLayoutOperation(.containerPrimarySpanChanged, in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+        performWindowSizing(on: .focused) { engine, windowNode, context, state in
+            guard let column = engine.findColumn(containing: windowNode, in: context.workspaceId) else { return nil }
+            engine.expandContainerToAvailablePrimarySpan(column, context: context, state: &state)
+            return .containerPrimarySpanChanged
         }
     }
 
-    func resetWindowSecondarySpan() {
-        withNiriWorkspaceContext { engine, wsId, _, state, _, _, _, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow
-            else { return }
-
-            engine.resetWindowSecondarySpan(windowNode, in: wsId, orientation: orientation)
-            recordLayoutOperation(.windowSizeChanged(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+    @discardableResult
+    func resetWindowSecondarySpan(target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, _ in
+            engine.resetWindowSecondarySpan(windowNode, in: context.workspaceId, orientation: context.orientation)
+            return .windowSizeChanged(token: windowNode.token)
         }
     }
 
@@ -201,74 +168,46 @@ extension NiriLayoutHandler {
         }
     }
 
-    func setContainerPrimarySpan(_ change: NiriSizeChange) {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow,
-                  let column = engine.findColumn(containing: windowNode, in: wsId)
-            else { return }
-
-            engine.setContainerPrimarySpan(
-                column,
-                change: change,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
-                state: &state
-            )
-            recordLayoutOperation(.containerPrimarySpanChanged, in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+    @discardableResult
+    func setContainerPrimarySpan(_ change: NiriSizeChange, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, state in
+            guard let column = engine.findColumn(containing: windowNode, in: context.workspaceId) else { return nil }
+            fittingVisibleColumns(around: column, engine: engine, context: context, state: &state) { state in
+                engine.setContainerPrimarySpan(column, change: change, context: context, state: &state)
+            }
+            return .containerPrimarySpanChanged
         }
     }
 
-    func setWindowPrimarySpan(_ change: NiriSizeChange) {
-        withNiriWorkspaceContext { engine, wsId, motion, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow
-            else { return }
-
-            engine.setWindowPrimarySpan(
-                windowNode,
-                change: change,
-                context: .init(
-                    workspaceId: wsId,
-                    motion: motion,
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
-                ),
+    @discardableResult
+    func setWindowPrimarySpan(_ change: NiriSizeChange, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, state in
+            fittingVisibleColumns(
+                around: engine.findColumn(containing: windowNode, in: context.workspaceId),
+                engine: engine,
+                context: context,
                 state: &state
-            )
-            recordLayoutOperation(.windowSizeChanged(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+            ) { state in
+                engine.setWindowPrimarySpan(windowNode, change: change, context: context, state: &state)
+            }
+            return .windowSizeChanged(token: windowNode.token)
         }
     }
 
-    func setWindowSecondarySpan(_ change: NiriSizeChange) {
-        withNiriWorkspaceContext { engine, wsId, _, state, _, workingFrame, gaps, orientation in
-            guard let currentId = state.selectedNodeId,
-                  let windowNode = engine.findNode(by: currentId, in: wsId) as? NiriWindow
-            else { return }
-
+    @discardableResult
+    func setWindowSecondarySpan(_ change: NiriSizeChange, target: WindowTarget = .focused) -> Bool {
+        performWindowSizing(on: target) { engine, windowNode, context, _ in
             engine.setWindowSecondarySpan(
                 windowNode,
                 change: change,
-                in: wsId,
+                in: context.workspaceId,
                 geometry: NiriSizingGeometry(
-                    workingFrame: workingFrame,
-                    gaps: gaps,
-                    orientation: orientation
+                    workingFrame: context.workingFrame,
+                    gaps: context.gaps,
+                    orientation: context.orientation
                 )
             )
-            recordLayoutOperation(.windowSizeChanged(token: windowNode.token), in: wsId)
-            requestLayoutCommandRelayout(in: wsId)
-            startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
+            return .windowSizeChanged(token: windowNode.token)
         }
     }
 
@@ -291,17 +230,23 @@ extension NiriLayoutHandler {
                 ),
                 state: &state
             )
+            engine.requestAutoFit(in: wsId)
             recordLayoutOperation(.sizesBalanced, in: wsId)
             requestLayoutCommandRelayout(in: wsId)
             startScrollAnimationIfNeeded(for: wsId, state: state, engine: engine)
         }
     }
 
-    func balanceSizesAllWorkspaces() {
-        guard let controller else { return }
+    func balanceSizesAllWorkspaces(on monitorId: Monitor.ID? = nil, onlyAutomaticSpans: Bool = false) {
+        guard let controller, let engine = controller.niriEngine,
+              !controller.settings.niri.keepSizesOnSettingsChange
+        else { return }
         var changed: Set<WorkspaceDescriptor.ID> = []
         for descriptor in controller.workspaceManager.workspaces {
             guard controller.settings.workspaces.layoutType(for: descriptor.name) != .dwindle else { continue }
+            if let monitorId, controller.workspaceManager.monitorId(for: descriptor.id) != monitorId { continue }
+            if onlyAutomaticSpans,
+               engine.effectiveSettings(in: descriptor.id).defaultContainerPrimarySpan != nil { continue }
             withNiriWorkspaceContext(for: descriptor.id) {
                 engine, wsId, motion, state, _, workingFrame, gaps, orientation in
                 guard engine.balanceSizes(
@@ -329,5 +274,29 @@ extension NiriLayoutHandler {
         if !changed.isEmpty {
             controller.layoutRefreshController.requestLayoutCommandRelayout(affectedWorkspaceIds: changed)
         }
+    }
+
+    @discardableResult
+    func performWindowSizing(
+        on target: WindowTarget,
+        focusesWindowAfterLayout: Bool = false,
+        _ operation: (NiriLayoutEngine, NiriWindow, NiriInteractionContext, inout ViewportState) -> LayoutOperation?
+    ) -> Bool {
+        var sized: (workspaceId: WorkspaceDescriptor.ID, token: WindowToken)?
+        withNiriWindowContext(target) { engine, windowNode, context, state in
+            guard let layoutOperation = operation(engine, windowNode, context, &state) else { return }
+            let workspaceId = context.workspaceId
+            recordLayoutOperation(layoutOperation, in: workspaceId)
+            startScrollAnimationIfNeeded(for: workspaceId, state: state, engine: engine)
+            sized = (workspaceId, windowNode.token)
+        }
+        guard let sized else { return false }
+        requestLayoutCommandRelayout(
+            in: sized.workspaceId,
+            postLayout: focusesWindowAfterLayout
+                ? controller?.focusWindowAfterLayout(sized.token, in: sized.workspaceId)
+                : nil
+        )
+        return true
     }
 }

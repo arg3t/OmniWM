@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -39,21 +39,22 @@ enum RescanScope: Equatable, Sendable {
     case targeted(
         appPIDs: Set<pid_t>,
         nativeSpaceIds: Set<UInt64>,
-        nativeSpaceWindowIdsByPID: [pid_t: Set<Int>] = [:]
+        nativeSpaceWindowIdsByPID: [pid_t: Set<Int>] = [:],
+        createdWindowIds: Set<Int> = []
     )
 
     var appPIDs: Set<pid_t> {
-        guard case let .targeted(appPIDs, _, _) = self else { return [] }
+        guard case let .targeted(appPIDs, _, _, _) = self else { return [] }
         return appPIDs
     }
 
     var nativeSpaceIds: Set<UInt64> {
-        guard case let .targeted(_, nativeSpaceIds, _) = self else { return [] }
+        guard case let .targeted(_, nativeSpaceIds, _, _) = self else { return [] }
         return nativeSpaceIds
     }
 
     var nativeSpaceWindowIdsByPID: [pid_t: Set<Int>] {
-        guard case let .targeted(_, _, windowIdsByPID) = self else { return [:] }
+        guard case let .targeted(_, _, windowIdsByPID, _) = self else { return [:] }
         return windowIdsByPID
     }
 
@@ -66,7 +67,7 @@ enum RescanScope: Equatable, Sendable {
     }
 
     var isEmpty: Bool {
-        guard case let .targeted(appPIDs, nativeSpaceIds, windowIdsByPID) = self else { return false }
+        guard case let .targeted(appPIDs, nativeSpaceIds, windowIdsByPID, _) = self else { return false }
         return appPIDs.isEmpty && nativeSpaceIds.isEmpty && windowIdsByPID.isEmpty
     }
 
@@ -76,15 +77,16 @@ enum RescanScope: Equatable, Sendable {
              (_, .all):
             .all
         case let (
-            .targeted(existingPIDs, existingSpaceIds, existingWindowIdsByPID),
-            .targeted(incomingPIDs, incomingSpaceIds, incomingWindowIdsByPID)
+            .targeted(existingPIDs, existingSpaceIds, existingWindowIdsByPID, existingCreatedIds),
+            .targeted(incomingPIDs, incomingSpaceIds, incomingWindowIdsByPID, incomingCreatedIds)
         ):
             .targeted(
                 appPIDs: existingPIDs.union(incomingPIDs),
                 nativeSpaceIds: incomingSpaceIds.isEmpty ? existingSpaceIds : incomingSpaceIds,
                 nativeSpaceWindowIdsByPID: incomingSpaceIds.isEmpty
                     ? existingWindowIdsByPID
-                    : incomingWindowIdsByPID
+                    : incomingWindowIdsByPID,
+                createdWindowIds: existingCreatedIds.union(incomingCreatedIds)
             )
         }
     }
@@ -117,6 +119,8 @@ enum RefreshReason: String, Sendable {
     case appHidden
     case windowMinimized
     case windowDeminiaturized
+    case windowWithdrawn
+    case windowReopened
     case appUnhidden
     case overviewMutation
 
@@ -150,6 +154,8 @@ enum RefreshReason: String, Sendable {
             .immediateRelayout
         case .windowMinimized,
              .windowDeminiaturized,
+             .windowWithdrawn,
+             .windowReopened,
              .appHidden,
              .appUnhidden:
             .visibilityRefresh
@@ -181,12 +187,13 @@ enum RefreshReason: String, Sendable {
              .interactiveGesture,
              .windowMinimized,
              .windowDeminiaturized,
+             .windowWithdrawn,
+             .windowReopened,
              .appHidden,
              .appUnhidden,
-             .overviewMutation:
+             .overviewMutation,
+             .axWindowCreated:
             .plain
-        case .axWindowCreated:
-            .debounced(nanoseconds: 4_000_000, dropWhileBusy: false)
         case .axWindowChanged:
             .debounced(nanoseconds: 8_000_000, dropWhileBusy: true)
         case .staleLayoutPlan:
@@ -197,6 +204,6 @@ enum RefreshReason: String, Sendable {
     }
 
     var recoversFocusAfterVisibilityChange: Bool {
-        self == .appHidden || self == .windowMinimized
+        self == .appHidden || self == .windowMinimized || self == .windowWithdrawn
     }
 }

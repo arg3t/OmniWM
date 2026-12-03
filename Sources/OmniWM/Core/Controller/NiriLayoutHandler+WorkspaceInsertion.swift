@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -72,7 +72,7 @@ extension NiriLayoutHandler {
         guard let wsId = controller.activeWorkspace()?.id else { return }
         guard let monitor = controller.workspaceManager.monitor(for: wsId) else { return }
         let motion = controller.motionPolicy.snapshot()
-        let workingFrame = controller.insetWorkingFrame(for: monitor)
+        let workingFrame = controller.niriWorkingFrame(for: monitor)
         let gaps = controller.innerGap(for: monitor)
         let orientation = resolvedOrientation(for: wsId, monitor: monitor, engine: engine)
         controller.workspaceManager.withNiriViewportState(for: wsId) { state in
@@ -98,13 +98,69 @@ extension NiriLayoutHandler {
         guard let engine = controller.niriEngine else { return }
         guard let monitor = controller.workspaceManager.monitor(for: workspaceId) else { return }
         let motion = controller.motionPolicy.snapshot()
-        let workingFrame = controller.insetWorkingFrame(for: monitor)
+        let workingFrame = controller.niriWorkingFrame(for: monitor)
         let gaps = controller.innerGap(for: monitor)
         let orientation = resolvedOrientation(for: workspaceId, monitor: monitor, engine: engine)
         controller.workspaceManager.withNiriViewportState(for: workspaceId) { state in
             _ = engine.reconcileProjectedSelection(state: &state, in: workspaceId)
             perform(engine, workspaceId, motion, &state, monitor, workingFrame, gaps, orientation)
         }
+    }
+
+    func withNiriWindowContext(
+        _ target: WindowTarget,
+        perform: (NiriLayoutEngine, NiriWindow, NiriInteractionContext, inout ViewportState) -> Void
+    ) {
+        let workspaceId: WorkspaceDescriptor.ID? = switch target {
+        case .focused:
+            controller?.activeWorkspace()?.id
+        case let .window(handle):
+            controller?.workspaceManager.entry(for: handle.id)?.workspaceId
+        }
+        guard let workspaceId else { return }
+        withNiriWorkspaceContext(for: workspaceId) {
+            engine, wsId, motion, state, _, workingFrame, gaps, orientation in
+            let window: NiriWindow? = switch target {
+            case .focused:
+                state.selectedNodeId.flatMap { engine.findNode(by: $0, in: wsId) as? NiriWindow }
+            case let .window(handle):
+                engine.findNode(for: handle, in: wsId)
+            }
+            guard let window else { return }
+            perform(
+                engine,
+                window,
+                NiriInteractionContext(
+                    workspaceId: wsId,
+                    motion: motion,
+                    workingFrame: workingFrame,
+                    gaps: gaps,
+                    orientation: orientation
+                ),
+                &state
+            )
+        }
+    }
+
+    func preservingFocusedColumnAnchor<Result>(
+        for token: WindowToken,
+        _ body: () -> Result
+    ) -> Result {
+        guard let controller,
+              let engine = controller.niriEngine,
+              let workspaceId = controller.workspaceManager.entry(for: token)?.workspaceId,
+              controller.workspaceManager.activeLayoutKind(for: workspaceId) == .niri,
+              let selectedId = controller.workspaceManager.niriViewportState(for: workspaceId).selectedNodeId,
+              let focusedColumn = engine.findNode(by: selectedId, in: workspaceId).flatMap(engine.column(of:)),
+              !focusedColumn.windowNodes.contains(where: { $0.token == token })
+        else { return body() }
+        let result = body()
+        if let focusedIndex = engine.columnIndex(of: focusedColumn, in: workspaceId),
+           controller.workspaceManager.niriViewportState(for: workspaceId).activeColumnIndex != focusedIndex
+        {
+            controller.workspaceManager.withNiriViewportState(for: workspaceId) { $0.activeColumnIndex = focusedIndex }
+        }
+        return result
     }
 
     @discardableResult

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Dispatch
@@ -85,34 +85,22 @@ final class DiagnosticsTraceRecorderTests: XCTestCase {
         XCTAssertEqual(evaluations, 1)
     }
 
-    func testSessionTraceRecorderDefersEveryRingAllocationUntilCaptureStart() {
+    func testSessionTraceRecorderReleaseStorageDropsActiveSpareAndRetainedRings() {
         let recorder = SessionTraceRecorder<Int>(sectionTitle: "Nums", capacity: 4) { "\($0)" }
 
         XCTAssertFalse(recorder.isStoragePrepared, "active ring must not allocate before capture")
         XCTAssertFalse(recorder.isSpareStoragePrepared, "spare ring must not allocate before capture")
-
         recorder.beginCapture()
         XCTAssertTrue(recorder.isStoragePrepared)
-        XCTAssertTrue(
-            recorder.isSpareStoragePrepared,
-            "spare must be ready so snapshot rotation never allocates while holding the lock"
-        )
-
-        recorder.record(1)
-        recorder.endCapture()
-        XCTAssertTrue(recorder.isStoragePrepared, "endCapture freezes producers without dropping storage")
-        XCTAssertEqual(recorder.dump(), "1")
-    }
-
-    func testSessionTraceRecorderReleaseStorageDropsActiveSpareAndRetainedRings() {
-        let recorder = SessionTraceRecorder<Int>(sectionTitle: "Nums", capacity: 4) { "\($0)" }
-
-        recorder.beginCapture()
+        XCTAssertTrue(recorder.isSpareStoragePrepared, "snapshot rotation must have spare storage")
         recorder.record(1)
         XCTAssertEqual(recorder.dump(), "1", "dump retains records so the final write can read them")
         XCTAssertTrue(recorder.isRetainedStoragePrepared)
         XCTAssertEqual(recorder.dump(), "1", "an empty active ring must still return retained records")
+        recorder.record(2)
         recorder.endCapture()
+        XCTAssertTrue(recorder.isStoragePrepared, "endCapture freezes producers without dropping storage")
+        XCTAssertEqual(recorder.dump(), "1\n2")
 
         recorder.releaseStorage()
         XCTAssertFalse(recorder.isStoragePrepared)
@@ -233,7 +221,7 @@ final class DiagnosticsTraceRecorderTests: XCTestCase {
             hardSuppression: nil,
             trace: .init(context: .init(pid: pid, callbackGeneration: 0), bundleId: nil, lane: .ordinary, drainId: 0)
         ).execute(
-            [request],
+            [AppAXFrameMailbox.Item(submissionId: 0, index: 0, request: request, enqueuedAt: nil)].span,
             axApp: AXUIElementCreateApplication(pid),
             isCancelled: { false }
         )
@@ -837,6 +825,10 @@ final class DiagnosticsTraceRecorderTests: XCTestCase {
                 dwindleMs: 0,
                 closingMs: 0,
                 reconcileMs: 1,
+                surfaceMs: 0.1,
+                transactionScopeMs: 0.2,
+                idleStopMs: 0.3,
+                parkAuditMs: 0.4,
                 classification: DisplayTickClassification(
                     longTimestampGap: true,
                     workExceededNominalPeriod: false,
@@ -914,7 +906,9 @@ final class DiagnosticsTraceRecorderTests: XCTestCase {
         XCTAssertTrue(tickDump.hasSuffix(
             "t=1.000 effect=0 disp=1 interval=99.00ms expected=6.00ms entry_slack=2.50ms"
                 + " completion_slack=-3.50ms scroll=5.00ms dwindle=0.00ms closing=0.00ms"
-                + " reconcile=1.00ms total=6.00ms LONG_GAP COMPLETION_PAST_TARGET"
+                + " reconcile=1.00ms total=6.00ms"
+                + " surface=0.100ms transaction_scope=0.200ms idle_stop=0.300ms park_audit=0.400ms"
+                + " LONG_GAP COMPLETION_PAST_TARGET"
         ))
         XCTAssertTrue(BorderOpMetricsRecorder.shared.dump().contains("applyCalls=1"))
         XCTAssertTrue(ScrollTickTrace.shared.dump().contains("commit=290.00ms"))
@@ -984,7 +978,7 @@ final class DiagnosticsTraceRecorderTests: XCTestCase {
         let stopTask = Task { @MainActor in
             await coordinator.toggle(desiredState: .inactive, reportProvider: { "end report" })
         }
-        await fulfillment(of: [evidenceStarted], timeout: 2)
+        await fulfillment(of: [evidenceStarted], timeout: failureBound)
 
         XCTAssertEqual(coordinator.status.phase, .finalizing)
         XCTAssertFalse(recorder.isActive)

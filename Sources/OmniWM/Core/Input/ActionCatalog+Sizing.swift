@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
+import OmniWMAutomation
 import OmniWMIPC
 
 extension ActionCatalog {
@@ -85,52 +86,52 @@ extension ActionCatalog {
     static func appendSpanAdjustmentBindings(_ specs: inout [ActionSpec]) {
         specs.append(contentsOf: [
             action(
-                id: "setContainerPrimarySpan.decrease10Percent",
-                command: .sizing(.setContainerPrimarySpan(.adjustProportion(-10))),
+                id: "resizeContainerPrimarySpan.shrink",
+                command: .sizing(.resizeContainerPrimarySpan(grow: false)),
                 category: .column,
                 binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Minus), modifiers: UInt32(optionKey)),
                 visibility: .advanced,
-                keywords: ["shrink container", "resize primary span"]
+                keywords: ["shrink container", "decrease", "resize primary span"]
             ),
             action(
-                id: "setContainerPrimarySpan.increase10Percent",
-                command: .sizing(.setContainerPrimarySpan(.adjustProportion(10))),
+                id: "resizeContainerPrimarySpan.grow",
+                command: .sizing(.resizeContainerPrimarySpan(grow: true)),
                 category: .column,
                 binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Equal), modifiers: UInt32(optionKey)),
                 visibility: .advanced,
-                keywords: ["grow container", "resize primary span"]
+                keywords: ["grow container", "increase", "resize primary span"]
             ),
             action(
-                id: "setWindowPrimarySpan.decrease10Percent",
-                command: .sizing(.setWindowPrimarySpan(.adjustProportion(-10))),
+                id: "resizeWindowPrimarySpan.shrink",
+                command: .sizing(.resizeWindowPrimarySpan(grow: false)),
                 category: .column,
                 binding: .unassigned,
                 visibility: .advanced,
-                keywords: ["shrink window", "resize primary span"]
+                keywords: ["shrink window", "decrease", "resize primary span"]
             ),
             action(
-                id: "setWindowPrimarySpan.increase10Percent",
-                command: .sizing(.setWindowPrimarySpan(.adjustProportion(10))),
+                id: "resizeWindowPrimarySpan.grow",
+                command: .sizing(.resizeWindowPrimarySpan(grow: true)),
                 category: .column,
                 binding: .unassigned,
                 visibility: .advanced,
-                keywords: ["grow window", "resize primary span"]
+                keywords: ["grow window", "increase", "resize primary span"]
             ),
             action(
-                id: "setWindowSecondarySpan.decrease10Percent",
-                command: .sizing(.setWindowSecondarySpan(.adjustProportion(-10))),
+                id: "resizeWindowSecondarySpan.shrink",
+                command: .sizing(.resizeWindowSecondarySpan(grow: false)),
                 category: .column,
                 binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Minus), modifiers: UInt32(optionKey | shiftKey)),
                 visibility: .advanced,
-                keywords: ["shrink window", "resize secondary span"]
+                keywords: ["shrink window", "decrease", "resize secondary span"]
             ),
             action(
-                id: "setWindowSecondarySpan.increase10Percent",
-                command: .sizing(.setWindowSecondarySpan(.adjustProportion(10))),
+                id: "resizeWindowSecondarySpan.grow",
+                command: .sizing(.resizeWindowSecondarySpan(grow: true)),
                 category: .column,
                 binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Equal), modifiers: UInt32(optionKey | shiftKey)),
                 visibility: .advanced,
-                keywords: ["grow window", "resize secondary span"]
+                keywords: ["grow window", "increase", "resize secondary span"]
             )
         ])
     }
@@ -147,5 +148,38 @@ extension ActionCatalog {
             action(id: "toggleSplit", command: .dwindle(.toggleSplit), category: .layout, binding: .unassigned),
             action(id: "swapSplit", command: .dwindle(.swapSplit), category: .layout, binding: .unassigned)
         ])
+    }
+
+    static func appendVisibleContainerBindings(_ specs: inout [ActionSpec]) {
+        for count in IPCVisibleContainerCounts.range {
+            specs.append(
+                action(
+                    id: "setVisibleContainers.\(count)",
+                    command: .sizing(.setVisibleContainers(count)),
+                    category: .layout,
+                    binding: .unassigned,
+                    keywords: ["visible containers", "columns", "count"]
+                )
+            )
+        }
+    }
+
+    static func appendLayoutHistoryBindings(_ specs: inout [ActionSpec]) {
+        specs.append(action(
+            id: "undo",
+            command: .sizing(.undo),
+            category: .layout,
+            binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Z), modifiers: UInt32(optionKey | cmdKey)),
+            visibility: .niriSettings,
+            keywords: ["undo", "layout", "move", "stack", "resize", "tabs", "restore"]
+        ))
+        specs.append(action(
+            id: "redo",
+            command: .sizing(.redo),
+            category: .layout,
+            binding: KeyBinding(keyCode: UInt32(kVK_ANSI_Z), modifiers: UInt32(optionKey | cmdKey | shiftKey)),
+            visibility: .niriSettings,
+            keywords: ["redo", "layout", "move", "stack", "resize", "tabs"]
+        ))
     }
 }

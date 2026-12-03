@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -9,12 +9,30 @@ enum LauncherViewStyle: String, Codable, Sendable {
 }
 
 enum LauncherSectionID: Hashable, Sendable {
+    case saved
+    case executables
     case suggestions
     case recents
     case results
     case all
     case other
     case category(String)
+}
+
+enum LauncherFilter: String, CaseIterable {
+    case all
+    case apps
+    case saved
+    case cli
+
+    var title: String {
+        switch self {
+        case .all: String(localized: "All")
+        case .apps: String(localized: "Apps")
+        case .saved: String(localized: "Saved")
+        case .cli: String(localized: "CLI")
+        }
+    }
 }
 
 struct LauncherSection<Item: Identifiable & Sendable>: Identifiable, Sendable where Item.ID: Sendable {
@@ -32,6 +50,17 @@ struct LauncherChip: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let filter: LauncherChipFilter
+}
+
+enum LauncherContextAction: Equatable, Sendable {
+    case open
+    case reveal
+    case quickLook
+    case copy
+    case copyPath
+    case dontSuggest
+    case edit
+    case remove
 }
 
 struct LauncherSelection: Hashable, Sendable {
@@ -52,9 +81,10 @@ struct LauncherApplicationResult: Identifiable, Sendable {
         bundleIdentifier: String?,
         displayName: String,
         categoryName: String? = nil,
-        recordSequence: UInt64 = 0
+        recordSequence: UInt64 = 0,
+        id: String? = nil
     ) {
-        id = bundleURL.path
+        self.id = id ?? bundleURL.path
         self.bundleURL = bundleURL
         self.bundleIdentifier = bundleIdentifier
         self.displayName = displayName

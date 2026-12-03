@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Darwin
@@ -30,19 +30,6 @@ struct RuntimeQuakeTerminalFrame: Codable, Equatable, Sendable {
     }
 }
 
-struct IssueDraft: Codable, Equatable, Sendable {
-    var title: String = ""
-    var actual: String = ""
-    var expected: String = ""
-    var repro: String = ""
-    var affectedApps: String = ""
-    var category: String = ""
-    var layout: String = ""
-    var regression: String = ""
-    var regressionVersion: String = ""
-    var polishedBody: String = ""
-}
-
 enum MonitorSetupStatus: String, Codable, Equatable, Sendable {
     case notPresented
     case dismissed
@@ -69,11 +56,15 @@ struct RuntimeState: Codable, Equatable, Sendable {
     var launcherLaunches: [String: [LauncherLaunch]]?
     var launcherShortcuts: [String: LauncherShortcut]?
     var launcherHiddenSuggestions: [String]?
+    var unifiedSearchPickHistory: UnifiedSearchPickHistory?
     var quakeTerminalUseCustomFrame: Bool?
     var quakeTerminalCustomFrame: RuntimeQuakeTerminalFrame?
-    var issueDraft: IssueDraft?
-    var hasSeenIssueWalkthrough: Bool?
+    var welcomePresented: Bool?
+    var screenRecordingPromptDeclined: Bool?
     var monitorSetupStatus: MonitorSetupStatus?
+    var launchOverlayPlayedVersion: String?
+    var appVolumes: [String: AppVolumeSetting]?
+    var menuBarHideHold: MenuBarHideHold?
 }
 
 @MainActor
@@ -289,20 +280,11 @@ final class RuntimeStateStore {
         }
     }
 
-    var issueDraft: IssueDraft? {
-        get { state.issueDraft }
+    var welcomePresented: Bool {
+        get { state.welcomePresented ?? false }
         set {
-            guard state.issueDraft != newValue else { return }
-            state.issueDraft = newValue
-            scheduleSave()
-        }
-    }
-
-    var hasSeenIssueWalkthrough: Bool {
-        get { state.hasSeenIssueWalkthrough ?? false }
-        set {
-            guard hasSeenIssueWalkthrough != newValue else { return }
-            state.hasSeenIssueWalkthrough = newValue
+            guard welcomePresented != newValue else { return }
+            state.welcomePresented = newValue
             scheduleSave()
         }
     }
@@ -312,6 +294,34 @@ final class RuntimeStateStore {
         set {
             guard monitorSetupStatus != newValue else { return }
             state.monitorSetupStatus = newValue
+            scheduleSave()
+        }
+    }
+
+    var menuBarHideHold: MenuBarHideHold? {
+        get { state.menuBarHideHold }
+        set {
+            guard menuBarHideHold != newValue else { return }
+            state.menuBarHideHold = newValue
+            scheduleSave()
+        }
+    }
+
+    var launchOverlayPlayedVersion: String? {
+        get { state.launchOverlayPlayedVersion }
+        set {
+            guard state.launchOverlayPlayedVersion != newValue else { return }
+            state.launchOverlayPlayedVersion = newValue
+            scheduleSave()
+        }
+    }
+
+    var appVolumes: [String: AppVolumeSetting] {
+        get { state.appVolumes ?? [:] }
+        set {
+            let stored = newValue.isEmpty ? nil : newValue
+            guard state.appVolumes != stored else { return }
+            state.appVolumes = stored
             scheduleSave()
         }
     }
@@ -375,5 +385,35 @@ final class RuntimeStateStore {
             Log.config.error("Failed to load \(url.path): \(error.localizedDescription)")
             return RuntimeState()
         }
+    }
+}
+
+extension RuntimeStateStore {
+    var screenRecordingPromptDeclined: Bool {
+        get { state.screenRecordingPromptDeclined ?? false }
+        set {
+            guard screenRecordingPromptDeclined != newValue else { return }
+            state.screenRecordingPromptDeclined = newValue
+            scheduleSave()
+        }
+    }
+
+    func recordUnifiedSearchPick(query: String, key: UnifiedSearchPickKey, date: Date = Date()) {
+        var history = state.unifiedSearchPickHistory ?? UnifiedSearchPickHistory()
+        history.record(query: query, key: key, date: date)
+        guard history != state.unifiedSearchPickHistory else { return }
+        state.unifiedSearchPickHistory = history
+        scheduleSave()
+    }
+
+    func unifiedSearchLearnedPicks(for query: String) -> [UnifiedSearchPickKey] {
+        (state.unifiedSearchPickHistory ?? UnifiedSearchPickHistory())
+            .learnedPicksStrongestFirst(for: query, launcherLaunches: state.launcherLaunches ?? [:])
+    }
+
+    func clearUnifiedSearchPickHistory() {
+        guard state.unifiedSearchPickHistory != nil else { return }
+        state.unifiedSearchPickHistory = nil
+        scheduleSave()
     }
 }

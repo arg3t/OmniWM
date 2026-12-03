@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 @testable import OmniWM
@@ -22,6 +22,62 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         @MainActor var entry: WindowState {
             controller.workspaceManager.entry(for: token)!
         }
+    }
+
+    func testFlexGeometryUsesOnlyTheTerminalNativeTiledFrame() throws {
+        try checkFlexTerminalGeometry(frameChangesBeforeRelease: true)
+    }
+
+    func testFlexGeometryWaitsForTheNativeTrackerWhenTheTerminalTiledFrameIsLate() throws {
+        try checkFlexTerminalGeometry(frameChangesBeforeRelease: false)
+    }
+
+    private func checkFlexTerminalGeometry(frameChangesBeforeRelease: Bool) throws {
+        let fixture = try makeFixture(pid: 561_013)
+        let original = fixture.frame
+        let dragged = original.offsetBy(dx: original.width / 16, dy: 0)
+        let final = original.offsetBy(dx: original.width / 8, dy: 0)
+        let blocker = blockRefreshes(fixture)
+        defer { unblockRefreshes(fixture, blocker: blocker) }
+        var events: [ConfigScriptEventPayload.Edge?] = []
+        let geometry = ConfigScriptEventObservers(
+            controller: fixture.controller,
+            kinds: [.windowMoved, .windowResized]
+        ) {
+            kind, payload in
+            XCTAssertEqual(kind, .windowMoved)
+            events.append(payload.edge)
+        }
+        defer { geometry.stop() }
+        fixture.handler.nativeWindowFrameProvider = { _ in original }
+        fixture.handler.pressedMouseButtonsProvider = { MouseEventHandler.MouseButton.left.pressedMask }
+        XCTAssertFalse(fixture.handler.dispatchMouseDown(
+            at: original.center,
+            modifiers: [],
+            windowIdUnderPointer: fixture.token.windowId,
+            scriptGeometryPress: .init(
+                generation: geometry.geometryGeneration,
+                timestamp: 0,
+                windowID: fixture.token.windowId
+            )
+        ))
+        fixture.handler.dispatchMouseDragged(at: dragged.center)
+        if frameChangesBeforeRelease {
+            fixture.handler.nativeWindowFrameProvider = { _ in dragged }
+            XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
+            fixture.handler.nativeWindowFrameProvider = { _ in final }
+        }
+        XCTAssertTrue(events.isEmpty)
+
+        fixture.handler.dispatchMouseUp(at: final.center)
+        if !frameChangesBeforeRelease {
+            XCTAssertTrue(events.isEmpty)
+            XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.phase, .awaitingFrameChange)
+            fixture.handler.nativeWindowFrameProvider = { _ in final }
+            XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
+        }
+        XCTAssertEqual(events, [.geometry(frame: final, previousFrame: original)])
+        XCTAssertTrue(fixture.controller.axEventHandler.frameObservations.byWindowId.isEmpty)
     }
 
     func testTinyDisplacementQueuesOneWorkspaceScopedTerminalCorrectionWithoutMutatingAuthority() throws {
@@ -94,6 +150,27 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         )
     }
 
+    func testVerifiedExcludedFrameCorrectionRetiresWithoutAnotherRelayout() throws {
+        let fixture = try makeFixture(pid: 561_032)
+        fixture.handler.nativeWindowFrameProvider = { _ in fixture.frame }
+        let blocker = blockRefreshes(fixture)
+        defer { unblockRefreshes(fixture, blocker: blocker) }
+        beginPlainDrag(fixture)
+        XCTAssertTrue(fixture.controller.axManager.excludeFrameWriteForNativeTitleBarDrag(
+            pid: fixture.token.pid, windowId: fixture.token.windowId
+        ))
+        fixture.handler.dispatchMouseUp(at: fixture.frame.center)
+        XCTAssertNotNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        fixture.controller.layoutRefreshController.layoutState.pendingRefresh = nil
+
+        fixture.handler.handleNativeTitleBarDragFrameApplySucceeded(try successfulFrameResult(fixture, requestId: 94))
+        fixture.handler.retireNativeTitleBarDragAtInputBoundary()
+
+        XCTAssertNil(fixture.handler.state.nativeTitleBarDrag)
+        XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        XCTAssertEqual(fixture.controller.axManager.lastAppliedFrame(for: fixture.token.windowId), fixture.frame)
+    }
+
     func testFinalFrameAfterMouseUpInvalidatesCachedTargetAndCannotDropWhileRefreshIsBusy() throws {
         let fixture = try makeFixture(pid: 561_003)
         fixture.handler.nativeWindowFrameProvider = { _ in fixture.frame }
@@ -136,11 +213,12 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
         XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
 
+        let reference = try XCTUnwrap(fixture.entry.axRef)
         let firstResult = AXFrameApplyResult(
             requestId: 1,
             pid: fixture.token.pid,
             windowId: fixture.token.windowId,
-            expectedWindow: fixture.entry.axRef,
+            expectedWindow: reference,
             targetFrame: fixture.frame,
             currentFrameHint: nil,
             writeResult: AXFrameWriteResult(
@@ -165,7 +243,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
             requestId: 2,
             pid: fixture.token.pid,
             windowId: fixture.token.windowId,
-            expectedWindow: fixture.entry.axRef,
+            expectedWindow: reference,
             targetFrame: fixture.frame,
             currentFrameHint: nil,
             writeResult: AXFrameWriteResult(
@@ -210,7 +288,9 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
             fixture.handler.dispatchMouseDown(
                 at: fixture.frame.center,
                 modifiers: [],
-                windowIdUnderPointer: fixture.token.windowId
+                windowIdUnderPointer: fixture.token.windowId,
+                windowServerFramesAtMouseDown: [fixture.token: ScreenCoordinateSpace
+                    .toWindowServer(rect: fixture.frame)]
             )
         )
         fixture.handler.dispatchMouseUp(at: fixture.frame.center)
@@ -239,7 +319,13 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         XCTAssertFalse(
             fixture.handler.receiveTapMouseDown(
                 at: fixture.frame.center,
-                modifiers: []
+                modifiers: [],
+                queuedLeftPress: LeftMouseDownIntake(
+                    location: fixture.frame.center,
+                    modifiers: [],
+                    timestamp: 0,
+                    windowServerFrames: [fixture.token: ScreenCoordinateSpace.toWindowServer(rect: fixture.frame)]
+                )
             )
         )
 
@@ -400,7 +486,10 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
                 modifiers: []
             )
         )
-        fixture.handler.receiveAnnotatedNativeMouseDragged(windowIdUnderPointer: floatingToken.windowId)
+        fixture.handler.receiveAnnotatedNativeMouseDragged(
+            at: CGPoint(x: fixture.frame.midX + 5, y: fixture.frame.midY),
+            windowIdUnderPointer: floatingToken.windowId
+        )
         fixture.handler.dispatchMouseDragged(at: fixture.frame.center)
 
         XCTAssertNil(fixture.handler.state.nativeTitleBarDrag)
@@ -432,7 +521,10 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         XCTAssertNil(fixture.handler.state.nativeTitleBarDrag)
         XCTAssertTrue(fixture.handler.state.awaitsNativeTitleBarDragTarget)
 
-        fixture.handler.receiveAnnotatedNativeMouseDragged(windowIdUnderPointer: fixture.token.windowId)
+        fixture.handler.receiveAnnotatedNativeMouseDragged(
+            at: CGPoint(x: fixture.frame.midX + 5, y: fixture.frame.midY),
+            windowIdUnderPointer: fixture.token.windowId
+        )
 
         XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.token, fixture.token)
         XCTAssertTrue(fixture.controller.axManager.isNativeTitleBarDragActive(for: fixture.token))
@@ -521,7 +613,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         fixture.handler.nativeWindowFrameProvider = { _ in nil }
         XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
         fixture.handler.handleNativeTitleBarDragFrameApplySucceeded(
-            successfulFrameResult(fixture, requestId: 1)
+            try successfulFrameResult(fixture, requestId: 1)
         )
         XCTAssertEqual(
             fixture.controller.layoutRefreshController.layoutState.pendingRefresh?.affectedWorkspaceIds,
@@ -530,7 +622,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
 
         fixture.controller.layoutRefreshController.layoutState.pendingRefresh = nil
         fixture.handler.handleNativeTitleBarDragFrameApplySucceeded(
-            successfulFrameResult(fixture, requestId: 2)
+            try successfulFrameResult(fixture, requestId: 2)
         )
         XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
         XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
@@ -548,11 +640,12 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         drag.phase = .awaitingFrameWrite
         drag.receivedFrameChange = true
         fixture.handler.state.nativeTitleBarDrag = drag
+        let reference = try XCTUnwrap(fixture.entry.axRef)
         let cancellation = AXFrameApplyResult(
             requestId: 1,
             pid: fixture.token.pid,
             windowId: fixture.token.windowId,
-            expectedWindow: fixture.entry.axRef,
+            expectedWindow: reference,
             targetFrame: fixture.frame,
             currentFrameHint: fixture.frame,
             writeResult: .skipped(
@@ -637,7 +730,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         var drag = MouseInputState.NativeTitleBarDrag(token: fixture.token)
         drag.phase = .awaitingCorrection
         fixture.handler.state.nativeTitleBarDrag = drag
-        let firstFailure = failedFrameResult(fixture, requestId: 71)
+        let firstFailure = try failedFrameResult(fixture, requestId: 71)
 
         fixture.handler.handleNativeTitleBarDragFrameApplyTerminated(firstFailure)
 
@@ -655,7 +748,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
 
         fixture.handler.handleNativeTitleBarDragFrameApplyTerminated(
-            failedFrameResult(fixture, requestId: 72)
+            try failedFrameResult(fixture, requestId: 72)
         )
         XCTAssertNil(fixture.handler.state.nativeTitleBarDrag)
         XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
@@ -676,14 +769,15 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         defer { fixture.controller.axManager.onFrameApplyTerminated = nil }
         fixture.controller.axManager.forceApplyNextFrame(for: fixture.token.windowId)
 
+        let reference = try XCTUnwrap(fixture.entry.axRef)
         fixture.controller.axManager.applyFramesParallel([
             AXFrameApplicationTarget(
                 pid: fixture.token.pid,
-                window: fixture.entry.axRef,
+                window: reference,
                 frame: fixture.frame
             )
         ])
-        await fulfillment(of: [terminated], timeout: 2)
+        await fulfillment(of: [terminated], timeout: failureBound)
 
         XCTAssertNotNil(fixture.handler.state.nativeTitleBarDrag?.terminalFailureRetryRequestId)
         let pending = try XCTUnwrap(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
@@ -701,7 +795,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         oldDrag.terminalFailureRetryRequestId = 81
         fixture.handler.state.nativeTitleBarDrag = oldDrag
         fixture.handler.handleNativeTitleBarDragFrameApplyTerminated(
-            failedFrameResult(fixture, requestId: 82)
+            try failedFrameResult(fixture, requestId: 82)
         )
         XCTAssertNil(fixture.handler.state.nativeTitleBarDrag)
 
@@ -713,7 +807,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         fixture.controller.layoutRefreshController.layoutState.pendingRefresh = nil
 
         fixture.handler.handleNativeTitleBarDragFrameApplyTerminated(
-            failedFrameResult(fixture, requestId: 83)
+            try failedFrameResult(fixture, requestId: 83)
         )
         XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.terminalFailureRetryRequestId, 83)
         XCTAssertEqual(
@@ -733,10 +827,10 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         )
 
         fixture.handler.handleNativeTitleBarDragFrameApplyTerminated(
-            failedFrameResult(fixture, requestId: 91, expectedWindow: staleWindow)
+            try failedFrameResult(fixture, requestId: 91, expectedWindow: staleWindow)
         )
         fixture.handler.handleNativeTitleBarDragFrameApplySucceeded(
-            successfulFrameResult(fixture, requestId: 92, expectedWindow: staleWindow)
+            try successfulFrameResult(fixture, requestId: 92, expectedWindow: staleWindow)
         )
 
         XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.token, fixture.token)
@@ -783,6 +877,8 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
     func testStaleReusedWindowIdFrameEventCannotAdvanceNativeDrag() throws {
         let fixture = try makeFixture(pid: 561_027)
         beginPlainDrag(fixture)
+        XCTAssertTrue(fixture.controller.workspaceManager.setManagedFocus(fixture.token, in: fixture.workspaceId))
+        fixture.controller.surfaceReconciler.cleanup()
         var frameReadCount = 0
         fixture.handler.nativeWindowFrameProvider = { _ in
             frameReadCount += 1
@@ -805,11 +901,86 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         XCTAssertEqual(frameReadCount, 0)
         XCTAssertEqual(fixture.controller.workspaceManager.worldSeq, worldSeq)
         XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        XCTAssertNil(fixture.controller.surfaceReconciler.pendingReconcileScope)
         XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.token, fixture.token)
         if case .dragging? = fixture.handler.state.nativeTitleBarDrag?.phase {
         } else {
             XCTFail("a stale reused-window event cannot advance the active drag")
         }
+    }
+
+    func testNativeDragFrameEventsRefreshBorderOnlyForFocusedWindow() throws {
+        for draggedIsFocused in [true, false] {
+            let fixture = try makeFixture(pid: draggedIsFocused ? 561_028 : 561_030)
+            beginPlainDrag(fixture)
+            XCTAssertTrue(fixture.controller.workspaceManager.setManagedFocus(
+                draggedIsFocused ? fixture.token : fixture.otherToken,
+                in: fixture.workspaceId
+            ))
+            fixture.controller.surfaceReconciler.cleanup()
+            let worldSeq = fixture.controller.workspaceManager.worldSeq
+
+            fixture.controller.axEventHandler.handleCGSEvent(
+                .frameChanged(windowId: UInt32(fixture.token.windowId))
+            )
+
+            XCTAssertEqual(
+                fixture.controller.surfaceReconciler.pendingReconcileScope,
+                draggedIsFocused ? .borderOnly : nil
+            )
+            XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+            XCTAssertEqual(fixture.controller.workspaceManager.worldSeq, worldSeq)
+            XCTAssertTrue(fixture.handler.state.nativeTitleBarDrag?.receivedFrameChange == true)
+            XCTAssertTrue(fixture.controller.axManager.isNativeTitleBarDragActive(for: fixture.token))
+        }
+    }
+
+    func testMatchingFrameEventAfterNativeDragCorrectionRefreshesOnlyBorder() throws {
+        let fixture = try makeFixture(pid: 561_029)
+        let blocker = blockRefreshes(fixture)
+        defer { unblockRefreshes(fixture, blocker: blocker) }
+        beginPlainDrag(fixture)
+        XCTAssertTrue(fixture.controller.workspaceManager.setManagedFocus(fixture.token, in: fixture.workspaceId))
+        fixture.handler.nativeWindowFrameProvider = { _ in fixture.frame.offsetBy(dx: 12, dy: 0) }
+        XCTAssertTrue(fixture.handler.handleNativeTitleBarDragFrameChanged(for: fixture.entry))
+        fixture.handler.dispatchMouseUp(at: fixture.frame.center)
+        XCTAssertNotNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        fixture.controller.layoutRefreshController.layoutState.pendingRefresh = nil
+        fixture.handler.nativeWindowFrameProvider = { _ in fixture.frame }
+        fixture.handler.handleNativeTitleBarDragFrameApplySucceeded(try successfulFrameResult(fixture, requestId: 93))
+        fixture.controller.surfaceReconciler.cleanup()
+
+        fixture.controller.axEventHandler.handleCGSEvent(
+            .frameChanged(windowId: UInt32(fixture.token.windowId))
+        )
+
+        XCTAssertEqual(fixture.controller.surfaceReconciler.pendingReconcileScope, .borderOnly)
+        XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        XCTAssertFalse(fixture.controller.axManager.isNativeTitleBarDragActive(for: fixture.token))
+        if case .awaitingFrameChange? = fixture.handler.state.nativeTitleBarDrag?.phase {
+        } else {
+            XCTFail("a matching corrective event must preserve the delayed native-frame obligation")
+        }
+    }
+
+    func testFocusedScrollingFrameEventDoesNotRefreshBorderOrAdvanceNativeDrag() throws {
+        let fixture = try makeFixture(pid: 561_031)
+        beginPlainDrag(fixture)
+        XCTAssertTrue(fixture.controller.workspaceManager.setManagedFocus(fixture.token, in: fixture.workspaceId))
+        let monitor = try XCTUnwrap(fixture.controller.workspaceManager.monitor(for: fixture.workspaceId))
+        XCTAssertTrue(fixture.controller.niriLayoutHandler.registerScrollAnimation(
+            fixture.workspaceId,
+            on: monitor.displayId
+        ))
+        fixture.controller.surfaceReconciler.cleanup()
+
+        fixture.controller.axEventHandler.handleCGSEvent(
+            .frameChanged(windowId: UInt32(fixture.token.windowId))
+        )
+
+        XCTAssertNil(fixture.controller.surfaceReconciler.pendingReconcileScope)
+        XCTAssertNil(fixture.controller.layoutRefreshController.layoutState.pendingRefresh)
+        XCTAssertEqual(fixture.handler.state.nativeTitleBarDrag?.receivedFrameChange, false)
     }
 
     func testServiceCleanupCannotRestoreStaleAppliedFrameDeduplication() throws {
@@ -842,11 +1013,7 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
     }
 
     private func blockRefreshes(_ fixture: Fixture) -> Task<Void, Never> {
-        let blocker = Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
+        let blocker = WindowAdmissionTestSupport.parkedTask()
         fixture.controller.layoutRefreshController.layoutState.activeRefreshTask = blocker
         fixture.controller.layoutRefreshController.layoutState.activeRefresh = .init(
             kind: .immediateRelayout,
@@ -867,12 +1034,13 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         _ fixture: Fixture,
         requestId: AXFrameRequestId,
         expectedWindow: AXWindowRef? = nil
-    ) -> AXFrameApplyResult {
-        AXFrameApplyResult(
+    ) throws -> AXFrameApplyResult {
+        let reference = try XCTUnwrap(expectedWindow ?? fixture.entry.axRef)
+        return AXFrameApplyResult(
             requestId: requestId,
             pid: fixture.token.pid,
             windowId: fixture.token.windowId,
-            expectedWindow: expectedWindow ?? fixture.entry.axRef,
+            expectedWindow: reference,
             targetFrame: fixture.frame,
             currentFrameHint: nil,
             writeResult: AXFrameWriteResult(
@@ -889,12 +1057,13 @@ final class NativeTitleBarDragTests: NiriInteractionTestCase {
         _ fixture: Fixture,
         requestId: AXFrameRequestId,
         expectedWindow: AXWindowRef? = nil
-    ) -> AXFrameApplyResult {
-        AXFrameApplyResult(
+    ) throws -> AXFrameApplyResult {
+        let reference = try XCTUnwrap(expectedWindow ?? fixture.entry.axRef)
+        return AXFrameApplyResult(
             requestId: requestId,
             pid: fixture.token.pid,
             windowId: fixture.token.windowId,
-            expectedWindow: expectedWindow ?? fixture.entry.axRef,
+            expectedWindow: reference,
             targetFrame: fixture.frame,
             currentFrameHint: fixture.frame,
             writeResult: .skipped(

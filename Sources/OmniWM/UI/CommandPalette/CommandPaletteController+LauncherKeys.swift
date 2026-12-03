@@ -1,30 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
 
 @MainActor
 extension CommandPaletteController {
-    func handleLauncherKeyDown(_ event: NSEvent, relevantModifiers: NSEvent.ModifierFlags) -> Bool {
-        if handleLauncherScopeKey(event, modifiers: relevantModifiers) { return true }
-        if handleLauncherPreviewKey(event, modifiers: relevantModifiers) { return true }
-        if handleLauncherRevealKey(event, modifiers: relevantModifiers) { return true }
+    func handleLauncherEditingKey(_ keyCode: UInt16) -> Bool {
         guard isLauncherMode else { return false }
-
-        if event.keyCode == UInt16(kVK_Delete),
-           relevantModifiers.isEmpty,
-           searchText.isEmpty,
-           selectedLauncherChipID != nil
-        {
+        switch Int(keyCode) {
+        case kVK_Delete where searchText.isEmpty && selectedLauncherChipID != nil:
             clearLauncherChip()
-            return true
+        case kVK_Escape where launcherQuickLook != nil:
+            closeLauncherQuickLook()
+        case kVK_Escape where isLauncherPreviewVisible:
+            isLauncherPreviewVisible = false
+        case kVK_LeftArrow where launcherResultsFocused:
+            moveLauncherSelection(horizontal: -1, vertical: 0)
+        case kVK_RightArrow where launcherResultsFocused:
+            moveLauncherSelection(horizontal: 1, vertical: 0)
+        default:
+            return false
         }
-
-        return handleLauncherNavigationKey(event, modifiers: relevantModifiers)
+        return true
     }
 
-    private func handleLauncherScopeKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
+    func handleLauncherScopeKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
         guard isLauncherMode, searchText == "/", modifiers.isEmpty, !launcherChips.isEmpty else { return false }
         if event.keyCode == UInt16(kVK_LeftArrow) || event.keyCode == UInt16(kVK_RightArrow) {
             let direction = event.keyCode == UInt16(kVK_LeftArrow) ? -1 : 1
@@ -44,53 +45,24 @@ extension CommandPaletteController {
         return true
     }
 
-    private func handleLauncherPreviewKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard selectedMode == .files else { return false }
-        if isLauncherPreviewVisible, event.keyCode == UInt16(kVK_Escape) {
-            isLauncherPreviewVisible = false
-            return true
-        }
-        let commandPreview = modifiers == .command && event.charactersIgnoringModifiers?.lowercased() == "y"
-        let focusedPreview = modifiers.isEmpty && event.keyCode == UInt16(kVK_Space) && launcherResultsFocused
-        guard commandPreview || focusedPreview else { return false }
-        if isLauncherPreviewVisible || selectedLauncherFileResult != nil {
+    func handleLauncherPreviewShortcut(_ action: PaletteShortcut) -> Bool {
+        if action == .quickLook {
+            if launcherQuickLook != nil {
+                closeLauncherQuickLook()
+            } else if launcherResultsFocused {
+                openLauncherQuickLook()
+            } else {
+                return false
+            }
+        } else if isLauncherPreviewVisible || selectedLauncherFileResult != nil {
             isLauncherPreviewVisible.toggle()
         }
         return true
     }
 
-    private func handleLauncherRevealKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard modifiers == .command,
-              [UInt16(kVK_Return), UInt16(kVK_ANSI_KeypadEnter)].contains(event.keyCode)
-              || event.charactersIgnoringModifiers?.lowercased() == "r"
-        else {
-            return false
-        }
-        selectCurrent(trigger: .reveal)
-        return true
-    }
-
-    private func handleLauncherNavigationKey(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard modifiers.isEmpty else { return false }
-
-        switch event.keyCode {
-        case UInt16(kVK_UpArrow):
-            launcherResultsFocused = true
-            moveLauncherSelection(horizontal: 0, vertical: -1)
-            return true
-        case UInt16(kVK_DownArrow):
-            launcherResultsFocused = true
-            moveLauncherSelection(horizontal: 0, vertical: 1)
-            return true
-        case UInt16(kVK_LeftArrow) where launcherResultsFocused:
-            moveLauncherSelection(horizontal: -1, vertical: 0)
-            return true
-        case UInt16(kVK_RightArrow) where launcherResultsFocused:
-            moveLauncherSelection(horizontal: 1, vertical: 0)
-            return true
-        default:
-            return false
-        }
+    func moveLauncherSelectionVertically(by step: Int) {
+        launcherResultsFocused = true
+        moveLauncherSelection(horizontal: 0, vertical: step)
     }
 
     private func moveLauncherSelection(horizontal: Int, vertical: Int) {
@@ -107,7 +79,7 @@ extension CommandPaletteController {
         }
 
         let range = ranges[rangeIndex]
-        let columns = max(1, launcherColumnCount)
+        let columns = launcherViewStyle == .list ? 1 : max(1, launcherColumnCount)
         let localIndex = currentIndex - range.start
         let column = localIndex % columns
         let targetIndex: Int
@@ -137,7 +109,7 @@ extension CommandPaletteController {
         direction: Int
     ) -> Int {
         let range = ranges[rangeIndex]
-        let columns = max(1, launcherColumnCount)
+        let columns = launcherViewStyle == .list ? 1 : max(1, launcherColumnCount)
         let localIndex = currentIndex - range.start
         let row = localIndex / columns
         let column = localIndex % columns
@@ -161,7 +133,9 @@ extension CommandPaletteController {
 
     private func launcherSectionRanges() -> [(start: Int, count: Int)] {
         let counts = selectedMode == .applications
-            ? applicationSections.map(\.items.count)
+            ?
+            (launcherFilter == .cli ? [launcherExecutables.count] : [launcherSavedEntries.count] +
+                displayedApplicationSections.map(\.items.count))
             : fileSections.map(\.items.count)
         var start = 0
         return counts.compactMap { count in

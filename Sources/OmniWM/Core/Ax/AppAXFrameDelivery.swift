@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -32,6 +32,10 @@ final class AppAXFrameDelivery {
         frameWriteSuppression
     }
 
+    func inFlightFrameWrite(for windowId: Int) -> AppAXFrameWriteRequest? {
+        frameMailbox.inFlightFrameWrite(for: windowId)
+    }
+
     func cancelFrameJob(for windowId: Int) {
         _ = frameWriteGenerations.nextGeneration(for: windowId)
     }
@@ -52,11 +56,11 @@ final class AppAXFrameDelivery {
         frameWriteSuppression.setHardSuppressed(hidden)
     }
 
-    func setWindowMinimized(_ minimized: Bool, for windowId: Int) {
+    func setWindowNativeSuppressed(_ suppressed: Bool, for windowId: Int) {
         cancelFrameJob(for: windowId)
         cancelParkFrameJob(for: windowId)
         closingFrameWriteGenerations.invalidate(for: windowId)
-        frameWriteSuppression.setHardSuppressed(minimized, for: windowId)
+        frameWriteSuppression.setHardSuppressed(suppressed, for: windowId)
     }
 
     func invalidateClosingFrames() {

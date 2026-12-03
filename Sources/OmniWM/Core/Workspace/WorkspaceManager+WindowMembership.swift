@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -12,6 +12,14 @@ extension WorkspaceManager {
         let removedEntry = removeTrackedWindow(entry)
         schedulePersistedWindowRestoreCatalogSave()
         return removedEntry
+    }
+
+    @discardableResult
+    func removeHostedWindow(_ token: WindowToken) -> WindowState? {
+        guard let entry = windowQueries.entry(for: token),
+              entry.target.hostedMetadata != nil
+        else { return nil }
+        return removeTrackedWindow(entry)
     }
 
     @discardableResult
@@ -33,6 +41,7 @@ extension WorkspaceManager {
 
     @discardableResult
     private func removeTrackedWindow(_ entry: WindowState) -> WindowState {
+        let workspaceName = scriptWindowCloseObserver == nil ? nil : workspaceCatalog.name(for: entry.workspaceId)
         let previousFocus = focusSessionSnapshot
         let removesNativeFullscreenFocusOwner = activeNativeFullscreenFocusOwnerToken == entry.token
         recordReconcileEvent(
@@ -42,7 +51,9 @@ extension WorkspaceManager {
                 source: .workspaceManager
             )
         )
+        onRuleShortcutFactsChanged?(entry.token)
         _ = removeNativeFullscreenRecord(containing: entry.token)
+        quietArrivalTokens.remove(entry.token)
         if removesNativeFullscreenFocusOwner {
             _ = clearNativeFocusOwner()
         }
@@ -52,13 +63,23 @@ extension WorkspaceManager {
             notifySessionStateChanged()
         }
         drainPendingRuntimeMonitorOverrideClears()
+        if scriptWindowCloseObserver != nil {
+            publishClosedWindow(
+                ConfigScriptWindowIdentity(entry),
+                name: workspaceName ?? workspaceCatalog.name(for: entry.workspaceId)
+            )
+        }
         onWindowRemoved?(entry)
         return entry
     }
 
     func setWorkspace(for token: WindowToken, to workspace: WorkspaceDescriptor.ID) {
+        if let parent = entry(for: token)?.target.hostedMetadata?.role.parent {
+            guard hostedFamilyRoot(for: token) == parent, entry(for: parent)?.workspaceId == workspace else { return }
+        }
         let previousWorkspace = windowQueries.workspace(for: token)
         guard previousWorkspace != workspace else { return }
+        quietArrivalTokens.remove(token)
         if let originalToken = nativeFullscreenOriginalToken(forCurrentToken: token),
            var record = nativeFullscreenRecordsByOriginalToken[originalToken],
            record.currentToken == token,
@@ -92,6 +113,10 @@ extension WorkspaceManager {
     }
 
     func setHiddenState(_ state: HiddenState?, for token: WindowToken) {
+        if let parent = withEntry(token, { $0.target.hostedMetadata?.role.parent }) ?? nil {
+            guard hostedFamilyRoot(for: token) == parent,
+                  (withEntry(parent, { $0.hiddenState?.reason }) ?? nil) == state?.reason else { return }
+        }
         guard windowQueries.hiddenState(for: token) != state else { return }
         guard let workspaceId = workspace(for: token) else { return }
         recordReconcileEvent(

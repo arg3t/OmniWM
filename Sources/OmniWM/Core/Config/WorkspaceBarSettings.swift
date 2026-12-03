@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
@@ -10,6 +10,7 @@ import OmniWMIPC
 final class WorkspaceBarSettings {
     private nonisolated static let defaults = SettingsExport.WorkspaceBar.defaults()
     @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored var onNotificationBadgesChange: (() -> Void)?
 
     var enabled = WorkspaceBarSettings.defaults.enabled {
         didSet { onChange?() }
@@ -17,6 +18,24 @@ final class WorkspaceBarSettings {
 
     var hoverPreviewsEnabled = WorkspaceBarSettings.defaults.hoverPreviewsEnabled {
         didSet { onChange?() }
+    }
+
+    var notificationBadges = WorkspaceBarSettings.defaults.notificationBadges {
+        didSet { onNotificationBadgesChange?() }
+    }
+
+    var notificationBadgeRefreshIntervalSeconds = WorkspaceBarSettings.defaults
+        .notificationBadgeRefreshIntervalSeconds
+    {
+        didSet {
+            let normalized = Self
+                .normalizedNotificationBadgeRefreshIntervalSeconds(notificationBadgeRefreshIntervalSeconds)
+            guard normalized == notificationBadgeRefreshIntervalSeconds else {
+                notificationBadgeRefreshIntervalSeconds = normalized
+                return
+            }
+            onNotificationBadgesChange?()
+        }
     }
 
     var showLabels = WorkspaceBarSettings.defaults.showLabels {
@@ -40,6 +59,18 @@ final class WorkspaceBarSettings {
     }
 
     var notchActiveZoneWidth = WorkspaceBarSettings.defaults.notchActiveZoneWidth {
+        didSet { onChange?() }
+    }
+
+    var fullWidth = WorkspaceBarSettings.defaults.fullWidth {
+        didSet { onChange?() }
+    }
+
+    var fullWidthNotchMode = WorkspaceBarSettings.defaults.fullWidthNotchMode {
+        didSet { onChange?() }
+    }
+
+    var fullWidthIgnoresDock = WorkspaceBarSettings.defaults.fullWidthIgnoresDock {
         didSet { onChange?() }
     }
 
@@ -68,6 +99,22 @@ final class WorkspaceBarSettings {
     }
 
     var reserveLayoutSpace = WorkspaceBarSettings.defaults.reserveLayoutSpace {
+        didSet { onChange?() }
+    }
+
+    var autoHide = WorkspaceBarSettings.defaults.autoHide {
+        didSet { onChange?() }
+    }
+
+    var edgeReveal = WorkspaceBarSettings.defaults.edgeReveal {
+        didSet { onChange?() }
+    }
+
+    var autoHideRevealDelayMilliseconds = WorkspaceBarSettings.defaults.autoHideRevealDelayMilliseconds {
+        didSet { onChange?() }
+    }
+
+    var autoHideHideDelayMilliseconds = WorkspaceBarSettings.defaults.autoHideHideDelayMilliseconds {
         didSet { onChange?() }
     }
 
@@ -153,50 +200,29 @@ final class WorkspaceBarSettings {
         }
     }
 
-    func export() -> SettingsExport.WorkspaceBar {
-        SettingsExport.WorkspaceBar(
-            enabled: enabled,
-            hoverPreviewsEnabled: hoverPreviewsEnabled,
-            showLabels: showLabels,
-            showFloatingWindows: showFloatingWindows,
-            windowLevel: windowLevel,
-            position: position,
-            notchMode: notchMode,
-            notchActiveZoneWidth: notchActiveZoneWidth,
-            systemStatsButton: systemStatsButton,
-            deduplicateAppIcons: deduplicateAppIcons,
-            hideEmptyWorkspaces: hideEmptyWorkspaces,
-            excludedBundleIDs: SettingsExport.WorkspaceBar.sortedExcludedBundleIDs(
-                excludedBundleIDs
-            ),
-            iconOverrides: iconOverrides,
-            reserveLayoutSpace: reserveLayoutSpace,
-            revealModifier: revealModifier,
-            revealHoldMilliseconds: revealHoldMilliseconds,
-            hideInNativeFullscreen: hideInNativeFullscreen,
-            height: height,
-            backgroundOpacity: backgroundOpacity,
-            inactiveIconOpacity: inactiveIconOpacity,
-            transparentBackground: transparentBackground,
-            solidBlackBackground: solidBlackBackground,
-            showItemBackgrounds: showItemBackgrounds,
-            showAccentHighlights: showAccentHighlights,
-            xOffset: xOffset,
-            yOffset: yOffset,
-            accentColor: accentColor,
-            textColor: textColor
-        )
+    var profileOverride: WorkspaceBarProfileOverride? {
+        didSet {
+            guard profileOverride != oldValue else { return }
+            onChange?()
+        }
     }
+}
 
+extension WorkspaceBarSettings {
     func applyIdentity(_ bar: SettingsExport.WorkspaceBar) {
         enabled = bar.enabled
         hoverPreviewsEnabled = bar.hoverPreviewsEnabled
+        notificationBadges = bar.notificationBadges
+        notificationBadgeRefreshIntervalSeconds = bar.notificationBadgeRefreshIntervalSeconds
         showLabels = bar.showLabels
         showFloatingWindows = bar.showFloatingWindows
         windowLevel = bar.windowLevel
         position = bar.position
         notchMode = bar.notchMode
         notchActiveZoneWidth = min(max(bar.notchActiveZoneWidth, 100), 400)
+        fullWidth = bar.fullWidth
+        fullWidthNotchMode = bar.fullWidthNotchMode
+        fullWidthIgnoresDock = bar.fullWidthIgnoresDock
         systemStatsButton = bar.systemStatsButton
         deduplicateAppIcons = bar.deduplicateAppIcons
         hideEmptyWorkspaces = bar.hideEmptyWorkspaces
@@ -210,6 +236,14 @@ final class WorkspaceBarSettings {
 
     func applyAppearance(_ bar: SettingsExport.WorkspaceBar, monitorOverrides: [MonitorBarSettings]) {
         reserveLayoutSpace = bar.reserveLayoutSpace
+        autoHide = bar.autoHide
+        edgeReveal = bar.edgeReveal
+        autoHideRevealDelayMilliseconds = WorkspaceBarSettings.validatedAutoHideDelayMilliseconds(
+            bar.autoHideRevealDelayMilliseconds
+        )
+        autoHideHideDelayMilliseconds = WorkspaceBarSettings.validatedAutoHideDelayMilliseconds(
+            bar.autoHideHideDelayMilliseconds
+        )
         revealModifier = bar.revealModifier
         revealHoldMilliseconds = WorkspaceBarSettings.validatedRevealHoldMilliseconds(
             bar.revealHoldMilliseconds
@@ -229,6 +263,15 @@ final class WorkspaceBarSettings {
         self.monitorOverrides = monitorOverrides
     }
 
+    func isolated(profileOverride: WorkspaceBarProfileOverride?) -> WorkspaceBarSettings {
+        let isolated = WorkspaceBarSettings()
+        let values = export()
+        isolated.applyIdentity(values)
+        isolated.applyAppearance(values, monitorOverrides: monitorOverrides)
+        isolated.profileOverride = profileOverride
+        return isolated
+    }
+
     func settings(for monitor: Monitor) -> MonitorBarSettings? {
         MonitorSettingsStore.get(for: monitor, in: monitorOverrides)
     }
@@ -241,11 +284,74 @@ final class WorkspaceBarSettings {
         MonitorSettingsStore.remove(for: monitor, from: &monitorOverrides)
     }
 
-    func resolved(for monitor: Monitor) -> ResolvedBarSettings {
-        resolved(override: settings(for: monitor))
+    var resolvedHoverPreviewsEnabled: Bool {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.hoverPreviewsEnabled ?? hoverPreviewsEnabled
+    }
+
+    var resolvedHideInNativeFullscreen: Bool {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.hideInNativeFullscreen ?? hideInNativeFullscreen
+    }
+
+    var resolvedNotificationBadges: WorkspaceBarNotificationBadgeMode {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.notificationBadges ?? notificationBadges
+    }
+
+    var resolvedNotificationBadgeRefreshIntervalSeconds: Double {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.notificationBadgeRefreshIntervalSeconds ?? notificationBadgeRefreshIntervalSeconds
+    }
+
+    var resolvedAutoHideRevealDelayMilliseconds: Double {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.autoHideRevealDelayMilliseconds ?? autoHideRevealDelayMilliseconds
+    }
+
+    var resolvedAutoHideHideDelayMilliseconds: Double {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.autoHideHideDelayMilliseconds ?? autoHideHideDelayMilliseconds
+    }
+
+    var resolvedRevealModifier: WorkspaceBarRevealModifier {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.revealModifier ?? revealModifier
+    }
+
+    var resolvedRevealHoldMilliseconds: Double {
+        access(keyPath: \.profileOverride)
+        return _profileOverride?.revealHoldMilliseconds ?? revealHoldMilliseconds
+    }
+
+    func resolved(for monitor: Monitor, includingProfileMonitor: Bool = true) -> ResolvedBarSettings {
+        let monitorOverride = settings(for: monitor)
+        access(keyPath: \.profileOverride)
+        guard let profileSettings = _profileOverride?.settings else { return resolved(override: monitorOverride) }
+        var combined = monitorOverride?.overlaid(by: profileSettings) ?? profileSettings
+        if includingProfileMonitor,
+           let monitorOverrides = _profileOverride?.monitorOverrides,
+           let override = MonitorSettingsStore.get(for: monitor, in: monitorOverrides)
+        {
+            combined = combined.overlaid(by: override)
+        }
+        return resolved(override: combined)
     }
 
     private func resolved(override: MonitorBarSettings?) -> ResolvedBarSettings {
+        let position = override?.position ?? self.position
+        let fullWidth = override?.fullWidth ?? self.fullWidth
+        let fullWidthNotchMode = override?.fullWidthNotchMode ?? self.fullWidthNotchMode
+        let notchMode: WorkspaceBarNotchMode = if !position.usesNotch {
+            .off
+        } else if fullWidth {
+            fullWidthNotchMode == .moveBelowMenuBar ? .moveBelowMenuBar : .off
+        } else if position == .belowMenuBar, (override?.notchMode ?? self.notchMode) == .fillLeftOfNotch {
+            .off
+        } else {
+            override?.notchMode ?? self.notchMode
+        }
+        let usesThemeColors = _profileOverride?.usesThemeColors == true
         return ResolvedBarSettings(
             enabled: enabled && (override?.enabled ?? true),
             showLabels: override?.showLabels ?? showLabels,
@@ -254,10 +360,15 @@ final class WorkspaceBarSettings {
             hideEmptyWorkspaces: override?.hideEmptyWorkspaces ?? hideEmptyWorkspaces,
             excludedBundleIDs: excludedBundleIDs,
             reserveLayoutSpace: override?.reserveLayoutSpace ?? reserveLayoutSpace,
-            notchMode: override?.notchMode ?? notchMode,
+            autoHide: override?.autoHide ?? autoHide,
+            edgeReveal: _profileOverride?.edgeReveal ?? edgeReveal,
+            notchMode: notchMode,
             notchActiveZoneWidth: override?.notchActiveZoneWidth ?? notchActiveZoneWidth,
-            systemStatsButton: systemStatsButton,
-            position: override?.position ?? position,
+            fullWidth: fullWidth,
+            fullWidthNotchMode: fullWidthNotchMode,
+            fullWidthIgnoresDock: override?.fullWidthIgnoresDock ?? fullWidthIgnoresDock,
+            systemStatsButton: _profileOverride?.systemStatsButton ?? systemStatsButton,
+            position: position,
             windowLevel: override?.windowLevel ?? windowLevel,
             height: override?.height ?? height,
             backgroundOpacity: override?.backgroundOpacity ?? backgroundOpacity,
@@ -268,8 +379,10 @@ final class WorkspaceBarSettings {
             showAccentHighlights: override?.showAccentHighlights ?? showAccentHighlights,
             xOffset: override?.xOffset ?? xOffset,
             yOffset: override?.yOffset ?? yOffset,
-            accentColor: accentColor,
-            textColor: textColor
+            accentColor: _profileOverride?.accentColor ?? (usesThemeColors ? nil : accentColor),
+            textColor: _profileOverride?.textColor ?? (usesThemeColors ? nil : textColor),
+            barFill: _profileOverride?.barFill,
+            barBorder: _profileOverride?.barBorder
         )
     }
 
@@ -339,9 +452,19 @@ final class WorkspaceBarSettings {
         return true
     }
 
+    static func validatedAutoHideDelayMilliseconds(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1000)
+    }
+
     static func validatedRevealHoldMilliseconds(_ value: Double) -> Double {
         guard value.isFinite else { return defaults.revealHoldMilliseconds }
         return min(max(value, 0), 1000)
+    }
+
+    static func normalizedNotificationBadgeRefreshIntervalSeconds(_ value: Double) -> Double {
+        guard value.isFinite else { return defaults.notificationBadgeRefreshIntervalSeconds }
+        return min(max(value.rounded(), 1), 60)
     }
 
     private static func normalizedInactiveIconOpacity(_ value: Double?) -> Double? {

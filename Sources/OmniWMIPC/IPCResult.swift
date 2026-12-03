@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -22,7 +22,11 @@ public enum IPCResultKind: String, Codable, Equatable, Sendable {
     case subscriptions
     case capabilities
     case subscribed
+    case windowMarks = "window-marks"
+    case windowGather = "window-gather"
     case metrics
+    case shellWidgets = "shell-widgets"
+    case dwindleTree = "dwindle-tree"
 }
 
 public struct IPCPingResult: Codable, Equatable, Sendable {
@@ -75,7 +79,11 @@ public struct IPCResult: Codable, Equatable, Sendable {
         case subscriptions(IPCSubscriptionsQueryResult)
         case capabilities(IPCCapabilitiesQueryResult)
         case subscribed(IPCSubscribeResult)
+        case windowMarks(IPCWindowMarksResult)
+        case windowGather(IPCWindowGatherResult)
         case metrics(IPCMetricsQueryResult)
+        case shellWidgets(IPCShellWidgetsQueryResult)
+        case dwindleTree(IPCDwindleTreeQueryResult)
     }
 
     public let kind: IPCResultKind
@@ -96,6 +104,10 @@ public struct IPCResult: Codable, Equatable, Sendable {
 
     public init(capture: IPCCaptureResult) {
         self.init(kind: .capture, payload: .capture(capture))
+    }
+
+    public init(shellWidgets: IPCShellWidgetsQueryResult) {
+        self.init(kind: .shellWidgets, payload: .shellWidgets(shellWidgets))
     }
 
     public init(workspaceBar: IPCWorkspaceBarQueryResult) {
@@ -158,8 +170,20 @@ public struct IPCResult: Codable, Equatable, Sendable {
         self.init(kind: .subscribed, payload: .subscribed(subscribed))
     }
 
+    public init(windowMarks: IPCWindowMarksResult) {
+        self.init(kind: .windowMarks, payload: .windowMarks(windowMarks))
+    }
+
+    public init(windowGather: IPCWindowGatherResult) {
+        self.init(kind: .windowGather, payload: .windowGather(windowGather))
+    }
+
     public init(metrics: IPCMetricsQueryResult) {
         self.init(kind: .metrics, payload: .metrics(metrics))
+    }
+
+    public init(dwindleTree: IPCDwindleTreeQueryResult) {
+        self.init(kind: .dwindleTree, payload: .dwindleTree(dwindleTree))
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -180,6 +204,8 @@ public struct IPCResult: Codable, Equatable, Sendable {
             payload = .capture(try container.decode(IPCCaptureResult.self, forKey: .payload))
         case .workspaceBar:
             payload = .workspaceBar(try container.decode(IPCWorkspaceBarQueryResult.self, forKey: .payload))
+        case .shellWidgets:
+            payload = .shellWidgets(try container.decode(IPCShellWidgetsQueryResult.self, forKey: .payload))
         case .activeWorkspace:
             payload = .activeWorkspace(try container.decode(IPCActiveWorkspaceQueryResult.self, forKey: .payload))
         case .focusedMonitor:
@@ -208,8 +234,14 @@ public struct IPCResult: Codable, Equatable, Sendable {
             payload = .capabilities(try container.decode(IPCCapabilitiesQueryResult.self, forKey: .payload))
         case .subscribed:
             payload = .subscribed(try container.decode(IPCSubscribeResult.self, forKey: .payload))
+        case .windowMarks:
+            payload = .windowMarks(try container.decode(IPCWindowMarksResult.self, forKey: .payload))
+        case .windowGather:
+            payload = .windowGather(try container.decode(IPCWindowGatherResult.self, forKey: .payload))
         case .metrics:
             payload = .metrics(try container.decode(IPCMetricsQueryResult.self, forKey: .payload))
+        case .dwindleTree:
+            payload = .dwindleTree(try container.decode(IPCDwindleTreeQueryResult.self, forKey: .payload))
         }
     }
 
@@ -225,6 +257,8 @@ public struct IPCResult: Codable, Equatable, Sendable {
         case let .capture(payload):
             try container.encode(payload, forKey: .payload)
         case let .workspaceBar(payload):
+            try container.encode(payload, forKey: .payload)
+        case let .shellWidgets(payload):
             try container.encode(payload, forKey: .payload)
         case let .activeWorkspace(payload):
             try container.encode(payload, forKey: .payload)
@@ -254,7 +288,13 @@ public struct IPCResult: Codable, Equatable, Sendable {
             try container.encode(payload, forKey: .payload)
         case let .subscribed(payload):
             try container.encode(payload, forKey: .payload)
+        case let .windowMarks(payload):
+            try container.encode(payload, forKey: .payload)
+        case let .windowGather(payload):
+            try container.encode(payload, forKey: .payload)
         case let .metrics(payload):
+            try container.encode(payload, forKey: .payload)
+        case let .dwindleTree(payload):
             try container.encode(payload, forKey: .payload)
         }
     }

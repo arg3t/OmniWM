@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
-
-public enum IPCAutomationLayoutCompatibility: String, Codable, CaseIterable, Equatable, Sendable {
-    case shared
-    case niri
-    case dwindle
-}
+import OmniWMAutomation
 
 public enum IPCQuerySelectorName: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case window
@@ -45,28 +40,27 @@ public enum IPCQuerySelectorName: String, Codable, CaseIterable, Equatable, Hash
     }
 }
 
-public enum IPCCommandArgumentKind: String, Codable, CaseIterable, Equatable, Sendable {
-    case direction
-    case workspaceNumber = "workspace-number"
-    case columnIndex = "column-index"
-    case windowIndex = "window-index"
-    case scratchpadIndex = "scratchpad-index"
-    case layout
-    case resizeAxis = "resize-axis"
-    case resizeOperation = "resize-operation"
-    case sizeChange = "size-change"
-
+extension IPCCommandArgumentKind {
     public var usagePlaceholder: String {
         switch self {
+        case .appID:
+            "<app-id>"
         case .direction:
             "<left|right|up|down>"
         case .workspaceNumber,
              .columnIndex,
              .windowIndex,
-             .scratchpadIndex:
+             .scratchpadIndex,
+             .visibleContainerCount:
             "<number>"
         case .layout:
             "<default|niri|dwindle>"
+        case .paletteMode:
+            "<windows|menu|clipboard|commands|applications|files>"
+        case .switcherDirection:
+            "<next|previous>"
+        case .switcherScope:
+            "<active-workspace|visible-workspaces|all-workspaces>"
         case .resizeAxis:
             "<horizontal|vertical>"
         case .resizeOperation:
@@ -110,6 +104,7 @@ public struct IPCCommandArgumentDescriptor: Codable, Equatable, Sendable {
     public let kind: IPCCommandArgumentKind
     public let summary: String
 
+    static let appID = Self(kind: .appID, summary: "Hosted OmniShell app identifier.")
     static let direction = Self(
         kind: .direction,
         summary: "Direction argument."
@@ -134,9 +129,25 @@ public struct IPCCommandArgumentDescriptor: Codable, Equatable, Sendable {
         kind: .scratchpadIndex,
         summary: "Scratchpad slot from 1 to 10."
     )
+    static let visibleContainerCount = Self(
+        kind: .visibleContainerCount,
+        summary: "Number of columns that fit on screen, from 1 to 5, or 0 for Off."
+    )
     static let layout = Self(
         kind: .layout,
         summary: "Workspace layout selection."
+    )
+    static let paletteMode = Self(
+        kind: .paletteMode,
+        summary: "Command palette mode."
+    )
+    static let switcherDirection = Self(
+        kind: .switcherDirection,
+        summary: "Window switcher selection direction."
+    )
+    static let switcherScope = Self(
+        kind: .switcherScope,
+        summary: "Window switcher scope; omitted uses the remembered scope."
     )
     static let resizeAxis = Self(
         kind: .resizeAxis,
@@ -334,16 +345,20 @@ public enum IPCAutomationManifest {
     }
 
     public static func commandDescriptors(matching commandWords: [String]) -> [IPCCommandDescriptor] {
-        commandDescriptors
-            .sorted {
-                if $0.commandWords.count != $1.commandWords.count {
-                    return $0.commandWords.count > $1.commandWords.count
-                }
-                return $0.path < $1.path
+        let catalog = commandDescriptors
+        var matches: [IPCCommandDescriptor] = []
+        for index in catalog.indices
+            where commandWords.count >= catalog[index].commandWords.count
+            && commandWords.starts(with: catalog[index].commandWords)
+        {
+            matches.append(catalog[index])
+        }
+        matches.sort {
+            if $0.commandWords.count != $1.commandWords.count {
+                return $0.commandWords.count > $1.commandWords.count
             }
-            .filter { descriptor in
-                guard commandWords.count >= descriptor.commandWords.count else { return false }
-                return Array(commandWords.prefix(descriptor.commandWords.count)) == descriptor.commandWords
-            }
+            return $0.path < $1.path
+        }
+        return matches
     }
 }

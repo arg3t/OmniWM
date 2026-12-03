@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 import OmniWMIPC
@@ -94,14 +94,16 @@ extension ActionCatalog {
                 command: .windowMovement(.consumeIntoColumn),
                 category: .move,
                 binding: .unassigned,
-                visibility: .advanced
+                visibility: .advanced,
+                keywords: ["consume", "pull", "next column", "focused column"]
             ),
             action(
                 id: "expelWindowFromColumn",
                 command: .windowMovement(.expelFromColumn),
                 category: .move,
                 binding: .unassigned,
-                visibility: .advanced
+                visibility: .advanced,
+                keywords: ["expel", "push", "bottom window", "new column"]
             )
         ])
     }

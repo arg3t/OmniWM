@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -7,9 +7,12 @@ import XCTest
 
 @MainActor
 final class GestureAssignmentEditorTests: XCTestCase {
-    func testFingerChoicesKeepOverviewRestriction() {
+    func testFingerChoicesKeepColumnsAndOverviewOffTwoFingers() {
         for action in GestureAssignmentAction.allCases {
-            XCTAssertEqual(action.supportedFingerCounts, action == .overview ? [3, 4] : [2, 3, 4])
+            XCTAssertEqual(
+                action.supportedFingerCounts,
+                action == .columns || action == .overview ? [3, 4] : [2, 3, 4]
+            )
         }
     }
 
@@ -142,7 +145,8 @@ final class GestureAssignmentEditorTests: XCTestCase {
             settings.gestures.windowMoveEnabled = true
             settings.gestures.windowMoveFingerCount = .two
             settings.gestures.overviewGestureEnabled = true
-            settings.gestures.windowGestureSensitivity = 2.4
+            settings.gestures.windowMoveSensitivity = 1.8
+            settings.gestures.windowResizeSensitivity = 2.4
             settings.gestures.invertDirection = true
             let original = settings.gestures.export()
             let editor = GestureAssignmentEditor()
@@ -197,7 +201,8 @@ final class GestureAssignmentEditorTests: XCTestCase {
             guard let resolution = editor.proposal?.resolutions.first else {
                 return XCTFail("Expected a replacement proposal")
             }
-            settings.gestures.windowGestureSensitivity = 3.2
+            settings.gestures.windowMoveSensitivity = 2.75
+            settings.gestures.windowResizeSensitivity = 3.2
             settings.gestures.windowMoveFingerCount = .two
 
             editor.confirm(resolution, settings: settings, monitors: [])
@@ -214,7 +219,8 @@ final class GestureAssignmentEditorTests: XCTestCase {
             XCTAssertTrue(settings.gestures.windowMoveEnabled)
             XCTAssertTrue(settings.gestures.overviewGestureEnabled)
             XCTAssertEqual(settings.gestures.windowMoveFingerCount, .two)
-            XCTAssertEqual(settings.gestures.windowGestureSensitivity, 3.2)
+            XCTAssertEqual(settings.gestures.windowMoveSensitivity, 2.75)
+            XCTAssertEqual(settings.gestures.windowResizeSensitivity, 3.2)
             XCTAssertNil(editor.proposal)
         }
     }

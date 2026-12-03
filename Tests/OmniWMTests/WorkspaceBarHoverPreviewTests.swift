@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -44,7 +44,7 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         return WorkspaceBarHoverTarget(
             key: .window(workspaceId, token ?? windows[0].handle.id),
             windows: windows,
-            anchor: CGRect(x: 100, y: 800, width: 20, height: 20),
+            attachment: PopupAttachment(sourceFrame: CGRect(x: 100, y: 800, width: 20, height: 20), edge: .below),
             visibleFrame: CGRect(x: 0, y: 0, width: 1600, height: 900),
             level: .statusBar
         )
@@ -55,14 +55,19 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         scheduler: ManualScheduler,
         hasCaptureAccess: Bool = true
     ) -> WorkspaceBarHoverPreviewController {
-        WorkspaceBarHoverPreviewController(
+        let controller = WorkspaceBarHoverPreviewController(
             capture: driver.makeCapture(),
             hasCaptureAccess: { hasCaptureAccess },
             scheduleAfter: scheduler.scheduler
         )
+        addTeardownBlock { @MainActor in
+            controller.dismiss()
+            driver.finish()
+        }
+        return controller
     }
 
-    func testPreviewOpensAfterTheHoverDelayAndStreamsOnlyWhileVisible() async {
+    func testPreviewOpensAfterTheHoverDelayAndStreamsOnlyWhileVisible() async throws {
         let driver = OverviewPreviewTestDriver()
         let scheduler = ManualScheduler()
         let controller = makeController(driver: driver, scheduler: scheduler)
@@ -75,7 +80,7 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
 
         scheduler.fireLatest()
         XCTAssertEqual(controller.visibleTarget, hovered)
-        await driver.waitForStarts(1)
+        try await driver.waitForStarts(1)
         driver.completeAllStarts()
 
         controller.hoverEnded(hovered.key)
@@ -83,7 +88,7 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         XCTAssertEqual(controller.visibleTarget, hovered)
         scheduler.fireLatest()
         XCTAssertNil(controller.visibleTarget)
-        await driver.waitForStops(1)
+        try await driver.waitForStops(1)
     }
 
     func testLeavingBeforeTheDelayCancelsTheOpen() {
@@ -101,7 +106,45 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         XCTAssertTrue(driver.streams.isEmpty)
     }
 
-    func testMovingToAnotherIconWhilePreviewingSwitchesInstantly() async {
+    func testSwitchingIconsKeepsTheEarlierIconFrameForAnInstantRevisit() async throws {
+        let driver = OverviewPreviewTestDriver()
+        let scheduler = ManualScheduler()
+        let capture = driver.makeCapture()
+        let controller = WorkspaceBarHoverPreviewController(
+            capture: capture,
+            hasCaptureAccess: { true },
+            scheduleAfter: scheduler.scheduler
+        )
+        defer {
+            controller.dismiss()
+            driver.finish()
+        }
+        let first = target([11])
+        let second = target([12])
+        controller.hoverBegan(first)
+        scheduler.fireLatest()
+        try await driver.waitForStarts(1)
+        driver.completeAllStarts()
+        let frame = try makeOverviewPreviewFrame()
+        let published = expectation(description: "first icon frame published")
+        let forward = capture.onPreview
+        capture.onPreview = { handle, preview in
+            forward(handle, preview)
+            if preview === frame { published.fulfill() }
+        }
+        driver.streams[0].output.offer(frame)
+        await fulfillment(of: [published], timeout: failureBound)
+
+        controller.hoverBegan(second)
+        try await driver.waitForStarts(2)
+
+        XCTAssertTrue(capture.preview(for: first.windows[0].handle) === frame)
+        driver.completeAllStarts()
+        controller.dismiss()
+        try await driver.waitForStops(2)
+    }
+
+    func testMovingToAnotherIconWhilePreviewingSwitchesInstantly() async throws {
         let driver = OverviewPreviewTestDriver()
         let scheduler = ManualScheduler()
         let controller = makeController(driver: driver, scheduler: scheduler)
@@ -110,13 +153,13 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
 
         controller.hoverBegan(first)
         scheduler.fireLatest()
-        await driver.waitForStarts(1)
+        try await driver.waitForStarts(1)
         controller.hoverEnded(first.key)
         controller.hoverBegan(second)
 
         XCTAssertEqual(controller.visibleTarget, second)
         XCTAssertTrue(scheduler.liveDelays.isEmpty)
-        await driver.waitForStarts(2)
+        try await driver.waitForStarts(2)
         XCTAssertEqual(driver.streams.map(\.request.handle), [first.windows[0].handle, second.windows[0].handle])
     }
 
@@ -177,14 +220,17 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         let retitled = WorkspaceBarHoverTarget(
             key: hovered.key,
             windows: [hovered.windows[0]],
-            anchor: hovered.anchor,
+            attachment: hovered.attachment,
             visibleFrame: hovered.visibleFrame,
             level: hovered.level
         )
         let moved = WorkspaceBarHoverTarget(
             key: hovered.key,
             windows: retitled.windows,
-            anchor: hovered.anchor.offsetBy(dx: 40, dy: 0),
+            attachment: PopupAttachment(
+                anchor: CGPoint(x: hovered.attachment.anchor.x + 40, y: hovered.attachment.anchor.y),
+                edge: hovered.attachment.edge
+            ),
             visibleFrame: hovered.visibleFrame,
             level: hovered.level
         )
@@ -204,6 +250,40 @@ final class WorkspaceBarHoverPreviewTests: XCTestCase {
         XCTAssertTrue(scheduler.liveDelays.isEmpty)
         scheduler.fireLatest()
         XCTAssertNil(controller.visibleTarget)
+    }
+
+    func testGroupedPreviewsFitNarrowDisplaysWithoutCoveringAnyBarEdge() throws {
+        let panel = WorkspaceBarPreviewPanel(ownedWindowRegistry: OwnedWindowRegistry())
+        defer { panel.hide() }
+        let base = target([11, 12, 13, 14])
+        let visible = CGRect(x: -800, y: -500, width: 320, height: 180)
+        let cases: [(WorkspaceBarPosition, CGRect)] = [
+            (.overlappingMenuBar, CGRect(x: -800, y: -344, width: 320, height: 24)),
+            (.bottom, CGRect(x: -800, y: -500, width: 320, height: 24)),
+            (.left, CGRect(x: -800, y: -500, width: 32, height: 180)),
+            (.right, CGRect(x: -512, y: -500, width: 32, height: 180))
+        ]
+        for (position, bar) in cases {
+            let hovered = WorkspaceBarHoverTarget(
+                key: base.key, windows: base.windows,
+                attachment: PopupAttachment(sourceFrame: bar, edge: position.popupEdge),
+                visibleFrame: visible, level: base.level
+            )
+            for thumbnails in [true, false] {
+                panel.show(
+                    hovered, windows: hovered.windows, overflowCount: 17,
+                    showsThumbnails: thumbnails, cachedPreview: { _ in nil }
+                )
+                XCTAssertTrue(visible.contains(panel.frame), "\(position)")
+                XCTAssertFalse(panel.frame.intersects(bar), "\(position)")
+                let content = try XCTUnwrap(panel.contentView)
+                XCTAssertEqual(content.subviews.count, 5)
+                for tile in content.subviews {
+                    XCTAssertTrue(content.bounds.contains(tile.frame))
+                    XCTAssertGreaterThan(tile.frame.width, 0)
+                }
+            }
+        }
     }
 
     func testPanelIsClickableOnlyForGroupedPreviews() throws {

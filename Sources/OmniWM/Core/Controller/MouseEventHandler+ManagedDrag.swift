@@ -1,77 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 
 extension MouseEventHandler {
-    private func handleDwindleMoveDrag(at location: CGPoint) {
-        guard let controller, let engine = controller.dwindleEngine, let move = engine.interactiveMove else {
+    private func handleDwindleMoveDrag(at location: CGPoint, on knownMonitor: Monitor? = nil) {
+        guard let controller, let engine = controller.dwindleEngine,
+              let move = engine.interactiveMove, let startFrame = move.startFrame,
+              let monitor = knownMonitor ?? controller.workspaceManager.monitor(for: move.workspaceId),
+              let workspace = controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id),
+              workspace.id == move.workspaceId,
+              controller.settings.workspaces.layoutType(for: workspace.name) == .dwindle
+        else {
             cancelActiveMouseInteraction()
             return
         }
-        let now = controller.animationClock.now()
-        state.dragGhostController?.updatePosition(cursorLocation: location)
-        if let target = engine.interactiveMoveUpdate(currentLocation: location, at: now),
-           let frame = engine.presentedFrame(for: target, in: move.workspaceId, at: now)
-        {
-            state.dragGhostController?.showSwapTarget(frame: frame)
+        let frame = startFrame.offsetBy(dx: location.x - move.startLocation.x, dy: location.y - move.startLocation.y)
+        guard frame != move.floatingFrame else { return }
+        engine.interactiveMove?.floatingFrame = frame
+        let refresh = controller.layoutRefreshController
+        let geometry = refresh.buildMonitorSnapshot(for: monitor)
+        let region = engine.prepareLiveMoveTarget(
+            at: location, time: controller.animationClock.now(),
+            workspaceFrame: geometry.workingFrame
+        )
+        guard engine.interactiveMove != nil else {
+            cancelActiveMouseInteraction()
+            return
+        }
+        if let region, controller.workspaceManager.withEngineMutationScope(in: workspace.id, source: .mouse, {
+            engine.applyLiveMoveTarget(in: region)
+        }) {
+            controller.workspaceManager.recordLayoutOperation(
+                .interactiveMoveEnded(token: move.token),
+                in: workspace.id,
+                source: .mouse
+            )
+            refresh.requestImmediateRelayout(
+                reason: .interactiveGesture, affectedWorkspaceIds: [workspace.id]
+            )
         } else {
-            state.dragGhostController?.hideSwapTarget()
-        }
-    }
-
-    func finishDwindleMove() {
-        guard let controller, let engine = controller.dwindleEngine, let move = engine.interactiveMove else { return }
-        guard move.targetToken != nil else {
-            engine.interactiveMoveCancel()
-            return
-        }
-        let wsId = move.workspaceId
-        let swapped = controller.workspaceManager.withEngineMutationScope(
-            in: wsId,
-            label: "dwindle_mouse_swap",
-            source: .mouse
-        ) {
-            engine.interactiveMoveEnd() != nil
-        }
-        guard swapped else { return }
-        controller.workspaceManager.recordLayoutOperation(.windowsSwapped, in: wsId, source: .mouse)
-        if controller.hasStartedServices {
-            controller.layoutRefreshController.requestImmediateRelayout(reason: .interactiveGesture)
-        }
-    }
-
-    func finishNiriMove(at location: CGPoint) {
-        guard let controller else { return }
-        guard let engine = controller.niriEngine, let move = engine.interactiveMove else {
-            controller.niriEngine?.interactiveMoveCancel()
-            return
-        }
-        let wsId = move.workspaceId
-        guard let monitor = controller.workspaceManager.monitor(for: wsId) else {
-            engine.interactiveMoveCancel()
-            return
-        }
-        let geometry = controller.niriInteractionGeometry(for: monitor)
-        let movedToken = move.windowToken
-        var didEnd = false
-        controller.workspaceManager.withNiriViewportState(for: wsId) { vstate in
-            didEnd = engine.interactiveMoveEnd(
-                at: location,
-                motion: controller.motionPolicy.snapshot(),
-                state: &vstate,
-                workingFrame: geometry.workingFrame,
-                gaps: geometry.innerGap
+            refresh.renderDwindleCarriedWindow(
+                in: workspace.id,
+                on: monitor,
+                geometry: geometry,
+                controller: controller
             )
         }
-        guard didEnd else { return }
-        controller.workspaceManager.recordLayoutOperation(
-            .interactiveMoveEnded(token: movedToken),
-            in: wsId,
-            source: .mouse
-        )
-        controller.layoutRefreshController.requestImmediateRelayout(reason: .interactiveGesture)
+    }
+
+    func finishDwindleMove(at location: CGPoint) {
+        handleDwindleMoveDrag(at: location)
+        guard state.isMoving, let controller, let engine = controller.dwindleEngine,
+              let wsId = engine.liveMoveWorkspaceId
+        else { return }
+        controller.workspaceManager.withEngineMutationScope(in: wsId, source: .mouse) {
+            _ = engine.endCarriedLiveMove(at: controller.animationClock.now())
+        }
+        restoreManagedMove(in: wsId)
     }
 
     func handleMouseDraggedFromTap(
@@ -95,6 +82,8 @@ extension MouseEventHandler {
             return
         }
 
+        if trackLiveColumnDrag(at: location, button: button) { return }
+
         guard state.isResizing else { return }
         guard shouldAcceptInteractionButton(button) else { return }
 
@@ -114,51 +103,21 @@ extension MouseEventHandler {
         return true
     }
 
-    func updateActiveMove(at location: CGPoint) {
+    func updateActiveMove(at location: CGPoint, on monitor: Monitor? = nil) {
         if state.moveLayout == .dwindle {
-            handleDwindleMoveDrag(at: location)
+            handleDwindleMoveDrag(at: location, on: monitor)
         } else {
-            updateNiriMove(at: location)
+            moveCarriedWindow(to: location)
         }
     }
 
-    private func updateNiriMove(at location: CGPoint) {
-        guard let controller else { return }
-        guard let engine = controller.niriEngine,
-              let move = engine.interactiveMove
-        else {
-            cancelActiveMouseInteraction()
-            return
-        }
-        let wsId = move.workspaceId
-
-        let hoverTarget = engine.interactiveMoveUpdate(currentLocation: location)
-        state.dragGhostController?.updatePosition(cursorLocation: location)
-
-        if let hoverTarget {
-            switch hoverTarget {
-            case let .window(nodeId, handle, insertPosition):
-                if insertPosition == .swap {
-                    if let entry = controller.workspaceManager.entry(for: handle),
-                       let frame = AXWindowService.framePreferFast(entry.axRef)
-                    {
-                        state.dragGhostController?.showSwapTarget(frame: frame)
-                    }
-                } else if let dropFrame = engine.insertionDropzoneFrame(
-                    targetWindowId: nodeId,
-                    position: insertPosition,
-                    in: wsId,
-                    gaps: move.gaps,
-                    orientation: move.orientation
-                ) {
-                    state.dragGhostController?.showSwapTarget(frame: dropFrame)
-                }
-            default:
-                state.dragGhostController?.hideSwapTarget()
-            }
-        } else {
-            state.dragGhostController?.hideSwapTarget()
-        }
+    func restoreManagedMove(in workspaceId: WorkspaceDescriptor.ID?) {
+        guard let workspaceId, let controller,
+              controller.workspaceManager.descriptor(for: workspaceId) != nil
+        else { return }
+        controller.layoutRefreshController.requestImmediateRelayout(
+            reason: .interactiveGesture, affectedWorkspaceIds: [workspaceId]
+        )
     }
 
     func updateManagedResize(at location: CGPoint) {

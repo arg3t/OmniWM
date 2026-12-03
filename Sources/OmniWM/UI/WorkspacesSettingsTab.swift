@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import OmniWMAutomation
 import OmniWMIPC
 import SwiftUI
 
@@ -33,6 +34,14 @@ enum WorkspaceConfigurationDeletePolicy {
             ? String(localized: "Delete workspace")
             : String(localized: "Move or close all windows in this workspace before deleting it")
     }
+
+    static func assignedRuleCount(_ config: WorkspaceConfiguration, in rules: [AppRule]) -> Int {
+        rules.count { assignsRule($0, to: config) }
+    }
+
+    static func assignsRule(_ rule: AppRule, to config: WorkspaceConfiguration) -> Bool {
+        rule.assignedWorkspaceName == config.name
+    }
 }
 
 enum WorkspaceConfigurationAddPolicy {
@@ -43,7 +52,7 @@ enum WorkspaceConfigurationAddPolicy {
     static let addButtonHelp = String(localized: "Add the lowest unused workspace ID")
     static let footerText =
         String(
-            localized: "Workspace IDs use positive numeric slots. Display Name stays editable. Direct workspace hotkeys remain limited to 1-9; add 10+ here or through IPC/CLI."
+            localized: "Workspace IDs use positive numeric slots. Display Name stays editable. Workspaces 10+ start with unassigned direct hotkeys; add them here or through IPC/CLI."
         )
 }
 
@@ -64,9 +73,27 @@ struct WorkspacesSettingsTab: View {
                         Text(layout.localizedDisplayName).tag(layout)
                     }
                 }
+                .settingsField(.generalDefaultLayoutType)
+                .id("Layout Algorithm")
                 .onChange(of: settings.workspaces.defaultLayoutType) { _, _ in
                     controller.updateWorkspaceConfig()
                 }
+            }
+            .id("Default Layout")
+
+            Section("Workspace Switching") {
+                Toggle("Wrap Around", isOn: Bindable(settings.workspaces).switchWrapAround)
+                    .id("Wrap Around")
+                    .settingsField(.generalWorkspaceSwitchWrapAround)
+
+                Toggle(
+                    "Go Back When Switching to the Current Workspace",
+                    isOn: Bindable(settings.workspaces).autoBackAndForth
+                )
+                .settingsField(.generalWorkspaceAutoBackAndForth)
+                SettingsCaption(localized:
+                    "A workspace shortcut or command palette entry for the workspace you are on returns to the previous workspace instead. omniwmctl is not affected."
+                )
             }
 
             Section {
@@ -86,6 +113,7 @@ struct WorkspacesSettingsTab: View {
                             onEdit: { editingConfig = config },
                             onDelete: { pendingDeleteConfig = config }
                         )
+                        .settingsField(.workspaces, row: config.id.uuidString)
                     }
                 }
             } header: {
@@ -94,9 +122,9 @@ struct WorkspacesSettingsTab: View {
                     Spacer()
                     Button(action: { isAddingNew = true }, label: {
                         Label("Add workspace", systemImage: "plus.circle")
-                            .labelStyle(.iconOnly)
                     })
                     .buttonStyle(.plain)
+                    .settingsField(.workspaces)
                     .help(addButtonHelp)
                     .accessibilityLabel("Add workspace")
                 }
@@ -143,7 +171,9 @@ struct WorkspacesSettingsTab: View {
             Button("Delete Workspace", role: .destructive) {
                 deleteConfiguration(config)
             }
+            .id("Delete Workspace")
             Button("Cancel", role: .cancel) {}
+                .id("Cancel")
         } message: { config in
             Text(deleteConfirmationMessage(for: config))
         }
@@ -169,7 +199,7 @@ struct WorkspacesSettingsTab: View {
     }
 
     private func deleteConfirmationMessage(for config: WorkspaceConfiguration) -> String {
-        let matchingRuleCount = settings.appRules.count { $0.assignToWorkspace == config.name }
+        let matchingRuleCount = WorkspaceConfigurationDeletePolicy.assignedRuleCount(config, in: settings.appRules)
         guard matchingRuleCount > 0 else {
             return String(localized: "Delete workspace \(config.effectiveDisplayName)?")
         }
@@ -214,9 +244,12 @@ struct WorkspacesSettingsTab: View {
     private func deleteConfiguration(_ config: WorkspaceConfiguration) {
         guard canDeleteConfiguration(config) else { return }
         settings.workspaces.configurations.removeAll { $0.id == config.id }
-        for index in settings.appRules.indices where settings.appRules[index].assignToWorkspace == config.name {
-            settings.appRules[index].assignToWorkspace = nil
+        var rules = settings.appRules
+        for index in rules.indices where WorkspaceConfigurationDeletePolicy.assignsRule(rules[index], to: config) {
+            rules[index].assignToWorkspace = nil
+            rules[index].assignToWorkspaceForAllWindows = nil
         }
+        settings.appRules = rules
         controller.updateWorkspaceConfig()
         controller.updateAppRules()
     }
@@ -321,6 +354,10 @@ struct WorkspaceEditSheet: View {
         self.onCancel = onCancel
     }
 
+    private var row: String? {
+        isNew ? nil : configuration.id.uuidString
+    }
+
     var body: some View {
         VStack(spacing: 16) {
             Text(isNew ? String(localized: "Add Workspace") : String(localized: "Edit Workspace"))
@@ -337,12 +374,15 @@ struct WorkspaceEditSheet: View {
                     get: { configuration.displayName ?? "" },
                     set: { configuration.displayName = $0.isEmpty ? nil : $0 }
                 ))
+                .settingsField(.workspaces, row: row, leaf: "displayName")
+                .id("Display Name (optional)")
                 .textFieldStyle(.roundedBorder)
 
                 WorkspaceHomeMonitorPicker(
                     selection: $configuration.monitorAssignment,
                     connectedMonitors: connectedMonitors
                 )
+                .settingsField(.workspaces, row: row, leaf: "monitorAssignment")
 
                 Text(
                     "Main, Secondary, and Tertiary follow the Monitor Roles order in Settings > Monitors; without a ranking, Main is the macOS main display and the others follow arrangement order. Specific Display pins this workspace to the selected monitor when available."
@@ -355,10 +395,13 @@ struct WorkspaceEditSheet: View {
                         Text(layout.localizedDisplayName).tag(layout)
                     }
                 }
+                .settingsField(.workspaces, row: row, leaf: "layoutType")
+                .id("Layout")
             }
 
             HStack {
                 Button("Cancel", action: onCancel)
+                    .id("Cancel")
                     .keyboardShortcut(.cancelAction)
 
                 Spacer()
@@ -367,6 +410,7 @@ struct WorkspaceEditSheet: View {
                     onSave(configuration)
                 }
                 .keyboardShortcut(.defaultAction)
+                .settingsField(.workspaces, row: row)
             }
         }
         .padding()
@@ -406,5 +450,6 @@ struct WorkspaceHomeMonitorPicker: View {
                 .tag(MonitorAssignment.specificDisplay(OutputId(from: monitor)))
             }
         }
+        .id("Home Monitor")
     }
 }

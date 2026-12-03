@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 @testable import OmniWM
+import OmniWMAutomation
 import OmniWMIPC
 import XCTest
 
 final class WorkspaceMonitorHotkeyCommandTests: XCTestCase {
     func testDirectionalWorkspaceMoveActionsAreRegistered() throws {
         let cases: [(direction: Direction, id: String, title: String)] = [
-            (.left, "moveWorkspaceToMonitor.left", "Move Workspace to Left Monitor"),
-            (.right, "moveWorkspaceToMonitor.right", "Move Workspace to Right Monitor"),
-            (.up, "moveWorkspaceToMonitor.up", "Move Workspace to Up Monitor"),
-            (.down, "moveWorkspaceToMonitor.down", "Move Workspace to Down Monitor")
+            (.left, "moveWorkspaceToMonitor.left", "Move Workspace to Monitor on Left"),
+            (.right, "moveWorkspaceToMonitor.right", "Move Workspace to Monitor on Right"),
+            (.up, "moveWorkspaceToMonitor.up", "Move Workspace to Monitor Above"),
+            (.down, "moveWorkspaceToMonitor.down", "Move Workspace to Monitor Below")
         ]
 
         for entry in cases {
@@ -36,7 +37,7 @@ final class WorkspaceMonitorHotkeyCommandTests: XCTestCase {
     }
 
     func testWorkspaceSlotActionsAreRegistered() throws {
-        for slot in ActionCatalog.workspaceSlotRange {
+        for slot in 1 ... 9 {
             let cases: [(command: HotkeyCommand, id: String, title: String, ipcName: IPCCommandName)] = [
                 (
                     .workspace(.switchSlot(slot)),
@@ -47,7 +48,7 @@ final class WorkspaceMonitorHotkeyCommandTests: XCTestCase {
                 (
                     .workspace(.moveToSlot(slot)),
                     "moveToWorkspaceSlot.\(slot)",
-                    "Move to Workspace Slot \(slot)",
+                    "Move Focused Window to Workspace Slot \(slot)",
                     .workspace(.moveToSlot)
                 )
             ]
@@ -69,16 +70,14 @@ final class WorkspaceMonitorHotkeyCommandTests: XCTestCase {
         let numeric = try XCTUnwrap(ActionCatalog.spec(for: .workspace(.switchTo(0))))
         XCTAssertEqual(numeric.id, "switchWorkspace.0")
         XCTAssertNotEqual(numeric.defaultBinding, .unassigned)
-        XCTAssertTrue(SettingsTOMLMigration.hotkeyIDsAddedInVersionTwo.contains("switchWorkspaceSlot.9"))
-        XCTAssertTrue(SettingsTOMLMigration.hotkeyIDsAddedInVersionTwo.contains("moveToWorkspaceSlot.1"))
     }
 
     func testDirectionalWindowMoveActionsAreRegistered() throws {
         let cases: [(direction: Direction, id: String, title: String)] = [
-            (.left, "moveWindowToMonitor.left", "Move Window to Left Monitor"),
-            (.right, "moveWindowToMonitor.right", "Move Window to Right Monitor"),
-            (.up, "moveWindowToMonitor.up", "Move Window to Up Monitor"),
-            (.down, "moveWindowToMonitor.down", "Move Window to Down Monitor")
+            (.left, "moveWindowToMonitor.left", "Move Focused Window to Monitor on Left"),
+            (.right, "moveWindowToMonitor.right", "Move Focused Window to Monitor on Right"),
+            (.up, "moveWindowToMonitor.up", "Move Focused Window to Monitor Above"),
+            (.down, "moveWindowToMonitor.down", "Move Focused Window to Monitor Below")
         ]
 
         for entry in cases {

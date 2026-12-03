@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -98,8 +98,8 @@ extension AXEventHandler {
         )
         state.preparedSubscriptionRetainCount = 0
         finishDeferredReplacementAfterTracking(windowId: windowId)
-        guard let continuation = state.focusedAdmissionContinuation
-            ?? state.trigger.focusedAdmissionContinuation
+        guard !state.exhausted,
+              let continuation = state.focusedAdmissionContinuation ?? state.trigger.focusedAdmissionContinuation
         else {
             admissionRetryStateByWindowId.removeValue(forKey: windowId)
             return completedSubscriptionIdentityTransition
@@ -254,13 +254,14 @@ extension AXEventHandler {
         }
         admissionRetryStateByWindowId.removeAll()
         deferredReplacementProtectionsByWindowId.removeAll()
+        cancelFocusLossRescans()
     }
 
     func cancelSameAppCloseProbe(
         for trigger: AdmissionRetryTrigger,
         reason: String
     ) {
-        guard case let .identityRebind(oldWindow, _, _, _, _) = trigger else { return }
+        guard case let .identityRebind(oldWindow, _, _, _, _, _) = trigger else { return }
         cancelSameAppCloseProbe(
             matchingFocusedToken: oldWindow.token,
             reason: reason

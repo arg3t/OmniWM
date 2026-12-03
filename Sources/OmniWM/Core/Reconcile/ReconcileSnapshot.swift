@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -21,6 +21,11 @@ struct ObservedWindowState: Equatable {
     var isVisible: Bool
     var isNativeFullscreen: Bool
     var isMinimized = false
+    var isNativeWithdrawn = false
+
+    var isNativeSuppressed: Bool {
+        isMinimized || isNativeWithdrawn
+    }
 
     static func initial(
         workspaceId: WorkspaceDescriptor.ID,
@@ -120,6 +125,13 @@ struct TopologyProfile: Hashable, Equatable, Codable, Sendable {
     init(sortedMonitors: [Monitor]) {
         displays = sortedMonitors.map(DisplayFingerprint.init)
     }
+
+    func containsDisplay(_ displayId: CGDirectDisplayID) -> Bool {
+        for index in displays.indices where displays[index].displayId == displayId {
+            return true
+        }
+        return false
+    }
 }
 
 struct RestoreIntent: Equatable {
@@ -150,7 +162,7 @@ struct ReconcileWindowSnapshot: Equatable {
     let lifecyclePhase: WindowLifecyclePhase
     let observedState: ObservedWindowState
     let desiredState: DesiredWindowState
-    let restoreIntent: RestoreIntent?
+    let restoreWorkspaceId: WorkspaceDescriptor.ID?
     let lifetimeAuthority: ManagedWindowLifetimeAuthority
 
     init(
@@ -160,7 +172,7 @@ struct ReconcileWindowSnapshot: Equatable {
         lifecyclePhase: WindowLifecyclePhase,
         observedState: ObservedWindowState,
         desiredState: DesiredWindowState,
-        restoreIntent: RestoreIntent?,
+        restoreWorkspaceId: WorkspaceDescriptor.ID?,
         lifetimeAuthority: ManagedWindowLifetimeAuthority = .axTopLevelInventory
     ) {
         self.token = token
@@ -169,7 +181,7 @@ struct ReconcileWindowSnapshot: Equatable {
         self.lifecyclePhase = lifecyclePhase
         self.observedState = observedState
         self.desiredState = desiredState
-        self.restoreIntent = restoreIntent
+        self.restoreWorkspaceId = restoreWorkspaceId
         self.lifetimeAuthority = lifetimeAuthority
     }
 }

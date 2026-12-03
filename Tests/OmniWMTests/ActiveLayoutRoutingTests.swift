@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import CoreGraphics
@@ -116,6 +116,29 @@ final class ActiveLayoutRoutingTests: XCTestCase {
 
         XCTAssertFalse(topology.hasColumns)
         XCTAssertEqual(ordered.map(\.token), entryTokens)
+    }
+
+    func testEntryOrderingPlacesNiriColumnsFirstThenRemainingEntries() throws {
+        let controller = makeController()
+        controller.niriLayoutHandler.enableNiriLayout()
+        let niriEngine = try XCTUnwrap(controller.niriEngine)
+        let workspaceId = try makeTransientWorkspace(named: "65", layoutType: .niri, controller: controller)
+        let tokens = (1 ... 4).map { addManagedWindow(pid: 955, windowId: $0, to: workspaceId, controller: controller) }
+        let columns = [tokens[2], tokens[0], tokens[1]]
+        controller.workspaceManager.withEngineMutationScope {
+            for token in columns {
+                _ = niriEngine.addWindow(token: token, to: workspaceId, afterSelection: nil)
+            }
+        }
+        let entries = controller.workspaceManager.entries(in: workspaceId)
+        XCTAssertEqual(entries.map(\.token), tokens)
+
+        let ordered = WorkspaceEntryOrdering.orderedEntries(
+            entries,
+            topology: controller.workspaceManager.layoutTopology(for: workspaceId)
+        )
+
+        XCTAssertEqual(ordered.map(\.token), columns + [tokens[3]])
     }
 
     func testKeyboardFocusFrameQueriesActiveNiriEngine() throws {

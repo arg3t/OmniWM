@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -43,12 +43,13 @@ struct WorkspacePlacementWindow {
     let pid: pid_t?
     let parentWindowId: UInt32?
     let placementMode: TrackedWindowMode
-    let windowFrame: CGRect?
+    let appKitFrame: CGRect?
     let existingEntry: WindowState?
 }
 
 struct WorkspacePlacementRules {
     let workspaceName: String?
+    let assignToWorkspaceForAllWindows: Bool
     let inheritTrackedParentWorkspace: Bool
     let structuralReplacementWorkspaceId: WorkspaceDescriptor.ID?
     let allowsFloatingSpawnPlacement: Bool

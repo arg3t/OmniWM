@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -20,7 +20,7 @@ extension MouseEventHandler {
         timestamp: TimeInterval = CACurrentMediaTime()
     ) {
         guard let controller else { return }
-        let insetFrame = controller.insetWorkingFrame(for: monitor)
+        let insetFrame = controller.niriWorkingFrame(for: monitor)
         let driver = controller.workspaceManager.animationDriver
         let viewportSpan = orientation == .horizontal ? insetFrame.width : insetFrame.height
 
@@ -32,7 +32,19 @@ extension MouseEventHandler {
                     vstate.jumpOffset(to: liveOffset)
                 }
             }
-            driver.beginGesture(in: wsId, isTrackpad: true, timestamp: timestamp)
+            if engine.effectiveSettings(in: wsId).edgeOverscroll != .disabled {
+                controller.workspaceManager.withNiriViewportState(for: wsId) { vstate in
+                    vstate.preservesGestureOffset = true
+                }
+            }
+            if driver.beginGesture(in: wsId, isTrackpad: true, timestamp: timestamp) != nil,
+               engine.fullSpanViewportRestoreCount > 0,
+               engine.states[wsId]?.fullSpanViewportRestore != nil
+            {
+                controller.workspaceManager.withEngineMutationScope(in: wsId) {
+                    engine.discardFullSpanViewportRestore(in: wsId)
+                }
+            }
         }
 
         guard let gestureSessionID = driver.gestureSessionID(in: wsId) else {

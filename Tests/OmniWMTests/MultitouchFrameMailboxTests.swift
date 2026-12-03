@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 @testable import OmniWM
 import XCTest
@@ -58,6 +58,7 @@ final class MultitouchFrameMailboxTests: XCTestCase {
         let deliveries = mailbox.take().deliveries
         XCTAssertLessThanOrEqual(deliveries.count, mailbox.capacity)
         XCTAssertEqual(deliveries.map(\.kind), [.began, .ended, .began, .ended])
+        XCTAssertEqual(deliveries.map(\.frame.timestamp), [16, 17, 18, 19])
     }
 
     func testEndAtCapacityEvictsACompleteGestureInsteadOfStrandingBegin() {
@@ -266,6 +267,9 @@ final class MultitouchFrameMailboxTests: XCTestCase {
         }
         let batch = mailbox.take()
         XCTAssertEqual(batch.contacts.sessions[0], 10)
+        XCTAssertEqual(batch.deliveries.map(\.kind), [.began, .ended])
+        XCTAssertEqual(batch.deliveries.map(\.frame.timestamp), [9, 9.01])
+        XCTAssertEqual(batch.deliveries.map(\.contactSession), [10, 10])
         XCTAssertLessThanOrEqual(batch.deliveries.count, 3)
         XCTAssertTrue(batch.deliveries.allSatisfy { $0.contactSession == 10 })
         mailbox.activate(generation: 8)
@@ -274,6 +278,54 @@ final class MultitouchFrameMailboxTests: XCTestCase {
         XCTAssertEqual(replacement.contacts.generation, 8)
         XCTAssertEqual(replacement.contacts.sessions[0], 0)
         XCTAssertTrue(replacement.deliveries.isEmpty)
+    }
+
+    func testSteadyFramesBelowFloorScheduleNoDrainWhileCountChangesStillDeliver() {
+        let mailbox = MultitouchFrameMailbox()
+        mailbox.activate(generation: 7)
+        mailbox.setSteadyFrameFloor(3)
+        mailbox.beginPerformanceCapture()
+
+        XCTAssertTrue(offer(mailbox, touches: 1, at: 1.00, generation: 7))
+        XCTAssertEqual(mailbox.take().deliveries.map(\.kind), [.began])
+        for tick in 1 ... 100 {
+            XCTAssertFalse(offer(mailbox, touches: 1, at: 1 + Double(tick) / 1_000, generation: 7))
+        }
+        XCTAssertTrue(mailbox.take().deliveries.isEmpty)
+
+        XCTAssertTrue(offer(mailbox, touches: 2, at: 1.15, generation: 7))
+        XCTAssertEqual(mailbox.take().deliveries.map(\.frame.touches.count), [2])
+        XCTAssertFalse(offer(mailbox, touches: 2, at: 1.16, generation: 7))
+
+        XCTAssertTrue(offer(mailbox, touches: 3, at: 1.20, generation: 7))
+        _ = mailbox.take()
+        XCTAssertTrue(offer(mailbox, touches: 3, at: 1.21, generation: 7))
+        _ = mailbox.take()
+
+        XCTAssertTrue(offer(mailbox, touches: 1, at: 1.30, generation: 7))
+        _ = mailbox.take()
+        XCTAssertFalse(offer(mailbox, touches: 1, at: 1.31, generation: 7))
+        XCTAssertTrue(offer(mailbox, touches: 0, at: 1.40, generation: 7))
+        XCTAssertEqual(mailbox.take().deliveries.map(\.kind), [.ended])
+
+        let snapshot = mailbox.endPerformanceCapture()
+        XCTAssertEqual(snapshot?.overwrittenChanges, 0)
+        XCTAssertEqual(snapshot?.drainBatches, 6)
+    }
+
+    func testSkippedSteadyFramesKeepTheOwnerAliveAgainstASecondDevice() {
+        let mailbox = MultitouchFrameMailbox()
+        mailbox.activate(generation: 7)
+        mailbox.setSteadyFrameFloor(3)
+
+        XCTAssertTrue(offer(mailbox, touches: 1, at: 1.00, slot: 0, generation: 7))
+        _ = mailbox.take()
+        for tick in 1 ... 30 {
+            XCTAssertFalse(offer(mailbox, touches: 1, at: 1 + Double(tick) / 100, slot: 0, generation: 7))
+        }
+        _ = offer(mailbox, touches: 1, at: 1.30, slot: 1, generation: 7)
+
+        XCTAssertTrue(mailbox.take().deliveries.isEmpty)
     }
 
     private func offer(

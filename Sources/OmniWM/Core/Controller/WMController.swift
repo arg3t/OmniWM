@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -7,16 +7,11 @@ import OmniWMIPC
 
 @MainActor @Observable
 final class WMController {
-    private struct BorderLayoutConfig: Equatable {
-        let enabled: Bool
-        let width: CGFloat
-
-        func clearance(scale: CGFloat) -> CGFloat {
-            BorderConfig.layoutClearance(enabled: enabled, width: width, scale: scale)
-        }
+    var isEnabled: Bool = true
+    var commandsEnabled: Bool {
+        _isEnabled
     }
 
-    var isEnabled: Bool = true
     var hotkeysEnabled: Bool = true
     private(set) var desiredEnabled: Bool = true
     private(set) var desiredHotkeysEnabled: Bool = true
@@ -32,19 +27,52 @@ final class WMController {
     @ObservationIgnored
     private var appliedBorderLayoutConfig: BorderLayoutConfig
     let workspaceManager: WorkspaceManager
+    @ObservationIgnored
+    let windowMarkRegistry = WindowMarkRegistry()
     let hotkeys = HotkeyCenter()
-    private(set) var hotkeyRegistrationFailures: [HotkeyCommand: HotkeyRegistrationFailureReason] = [:]
-    private(set) var systemHyperTriggerFailure: SystemHyperTriggerFailure?
-    var isHyperTriggerActive: Bool {
-        hotkeys.isHyperTriggerActive
+    let presentationShortcutCache: PresentationShortcutCache
+    @ObservationIgnored
+    var scriptSession = ConfigScriptSessionToken() {
+        didSet { registeredEventInput?.session = scriptSession }
     }
 
+    @ObservationIgnored
+    weak var registeredEventInput: ConfigScriptEventInput?
+
+    @ObservationIgnored var initialPlacementPolicies = ConfigPlacementPolicies()
+    var configScript: ConfigScriptController?
+    let configScriptLoader = ConfigScriptLoader()
+    func enqueueConfigFunction(_ function: Int) -> ExternalCommandResult {
+        do {
+            return try ConfigScriptController.enqueue(function, from: &_configScript, controller: self)
+        } catch {
+            _configScript?.publishCallbackDiagnostic(error.diagnostic)
+            return .windowActionFailed
+        }
+    }
+
+    var configScriptDiagnostic: String?
+    private(set) var hotkeyRegistrationFailures: [HotkeyCommand: HotkeyRegistrationFailureReason] = [:]
+    private(set) var systemHyperTriggerFailure: SystemHyperTriggerFailure?
+    private(set) var windowSwitcherInputAvailable = false
+    var keyboardModeKind = KeyboardModeKind.normal
+    @ObservationIgnored var scriptFocusObservers = ConfigScriptFocusObservers()
+    @ObservationIgnored var scriptLifecycleObservers = ConfigScriptLifecycleObservers()
+    @ObservationIgnored var scriptModeObserver: ConfigScriptEventObservers?
+    @ObservationIgnored var scriptLayoutObserver: ConfigScriptEventObservers?
+    @ObservationIgnored
+    var userActionCount: UInt64 = 0
     let secureInputMonitor = SecureInputMonitor()
+    let secureInputIndicator = SecureInputIndicatorController()
     let lockScreenObserver = LockScreenObserver()
     var isLockScreenActive: Bool = false {
         didSet {
             guard oldValue != isLockScreenActive else { return }
+            workspaceBarManager.setShellLocked(isLockScreenActive)
+            publishPointerEdgeTopology()
             if isLockScreenActive {
+                windowSwitcherControllerStorage?.dismiss()
+                hotkeys.cancelArmedKeyboardMode()
                 layoutRefreshController.suspendForLockScreen()
                 resetWorkspaceBarReveal()
                 mouseEventHandler.handleInputSuppressionBegan()
@@ -55,11 +83,20 @@ final class WMController {
     }
 
     let axManager = AXManager()
+    @ObservationIgnored
+    private(set) lazy var shellAppWindowManager = ShellAppWindowManager(controller: self)
+    @ObservationIgnored
+    private(set) lazy var shellAppCatalog = ShellAppCatalog(
+        configDirectory: settings.settingsFileURL.deletingLastPathComponent()
+    )
     let traceCaptureCoordinator: RuntimeTraceCaptureCoordinator
     let appInfoCache = AppInfoCache()
     @ObservationIgnored
+    lazy var niriEdgePictures = makeEdgePictures()
+
+    @ObservationIgnored
     let workspaceBarIconResolver: WorkspaceBarIconResolver
-    private(set) var workspaceBarIconResolutionRevision: UInt64 = 0
+    var workspaceBarIconResolutionRevision: UInt64 = 0
     let eventIntake = EventIntake()
     let factResolver = FactResolver()
     let intentLedger = IntentLedger()
@@ -83,6 +120,7 @@ final class WMController {
         get { workspaceManager.stackEngine }
         set { workspaceManager.stackEngine = newValue }
     }
+
     @ObservationIgnored
     private(set) lazy var tabRailManager = TabRailManager(motionPolicy: motionPolicy, appInfoCache: appInfoCache)
     @ObservationIgnored
@@ -98,17 +136,24 @@ final class WMController {
     @ObservationIgnored
     private(set) lazy var surfaceReconciler = SurfaceReconciler(controller: self)
     @ObservationIgnored
-    private(set) lazy var workspaceBarManager: WorkspaceBarManager = .init(motionPolicy: motionPolicy)
+    private(set) lazy var workspaceBarManager: WorkspaceBarManager = .init(
+        configDirectory: settings.settingsFileURL.deletingLastPathComponent(),
+        motionPolicy: motionPolicy
+    )
     @ObservationIgnored
     private var runtimeFrameJobCancellationSuppressionDepth: Int = 0
     @ObservationIgnored
     let floatDemotionTracker = FloatDemotionTracker()
     @ObservationIgnored
-    private var hiddenWorkspaceBarMonitorIds: Set<Monitor.ID> = []
+    var hiddenWorkspaceBarMonitorIds: Set<Monitor.ID> = [] {
+        didSet { workspaceBarVisibilityRevision &+= 1 }
+    }
+
+    @ObservationIgnored private(set) var workspaceBarVisibilityRevision: UInt64 = 0
+    @ObservationIgnored var isWorkspaceBarRevealHeld = false
+    @ObservationIgnored var barWindowLayoutDemanded = false
     @ObservationIgnored
-    private var isWorkspaceBarRevealHeld = false
-    @ObservationIgnored
-    private lazy var workspaceBarRevealMonitor: WorkspaceBarRevealMonitor = {
+    lazy var workspaceBarRevealMonitor: WorkspaceBarRevealMonitor = {
         let monitor = WorkspaceBarRevealMonitor()
         monitor.onRevealChanged = { [weak self] revealed in
             self?.setWorkspaceBarRevealHeld(revealed)
@@ -118,6 +163,12 @@ final class WMController {
 
     @ObservationIgnored
     let hiddenBarController: HiddenBarController
+    @ObservationIgnored
+    let appVolumeMixer: AppVolumeMixer
+    @ObservationIgnored
+    let mediaController = MediaController()
+    @ObservationIgnored
+    let calendarController = CalendarController()
     @ObservationIgnored
     private(set) lazy var quakeTerminalController: QuakeTerminalController = .init(
         settings: settings,
@@ -134,16 +185,23 @@ final class WMController {
         }
     )
     @ObservationIgnored
-    private(set) lazy var commandPaletteController: CommandPaletteController = .init(motionPolicy: motionPolicy)
+    var appliedQuakeTerminalSelection: QuakeTerminalProvider?
+    @ObservationIgnored
+    lazy var kittyQuickAccessTerminal = makeKittyQuickAccessTerminal()
 
     @ObservationIgnored
-    private(set) lazy var systemStatsPopupController: SystemStatsPopupController = {
-        let controller = SystemStatsPopupController()
-        controller.isToggleSourceWindow = { [weak self] window in
-            self?.workspaceBarManager.isWorkspaceBarWindow(window) ?? false
-        }
-        return controller
-    }()
+    lazy var footQuickAccessTerminal = makeFootQuickAccessTerminal()
+
+    @ObservationIgnored let appTheming = AppThemingHost()
+    @ObservationIgnored
+    lazy var commandPaletteController: CommandPaletteController = .init(motionPolicy: motionPolicy)
+    @ObservationIgnored var windowSwitcherControllerStorage: WindowSwitcherController?
+    var windowSwitcherController: WindowSwitcherController {
+        if let windowSwitcherControllerStorage { return windowSwitcherControllerStorage }
+        let switcher = WindowSwitcherController(controller: self)
+        windowSwitcherControllerStorage = switcher
+        return switcher
+    }
 
     @ObservationIgnored
     private(set) lazy var sponsorsWindowController: SponsorsWindowController = .init(
@@ -151,12 +209,16 @@ final class WMController {
         ownedWindowRegistry: ownedWindowRegistry
     )
 
+    @ObservationIgnored
+    lazy var settingsWindowController = SettingsWindowController.shared
+
     var isTransferringWindow: Bool = false
 
     @ObservationIgnored
     private(set) lazy var mouseEventHandler = MouseEventHandler(controller: self)
     @ObservationIgnored
     private(set) lazy var mouseWarpHandler = MouseWarpHandler(controller: self)
+    let pointerEdgeBarrier = PointerEdgeBarrier()
     @ObservationIgnored
     private(set) lazy var axEventHandler = AXEventHandler(controller: self)
     @ObservationIgnored
@@ -205,9 +267,14 @@ final class WMController {
     @ObservationIgnored
     let ownedWindowRegistry: OwnedWindowRegistry
     @ObservationIgnored
+    let columnModeToast: ColumnModeToastController
+    let keyboardModeIndicator: KeyboardModeIndicatorController
+    @ObservationIgnored
     var warpMouseCursorPosition: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
     @ObservationIgnored
     var currentMouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    @ObservationIgnored
+    var windowDispositionEvaluationForTests: ((WindowToken) -> WindowDecisionEvaluation?)?
     @ObservationIgnored
     weak var ipcApplicationBridge: IPCApplicationBridge?
 
@@ -221,6 +288,9 @@ final class WMController {
     var effectiveAppearanceObserver: NSKeyValueObservation?
     @ObservationIgnored
     var borderUsesDarkAppearance = false
+    @ObservationIgnored var cachedMonitorLayout: MonitorLayoutCacheEntry?
+    @ObservationIgnored var cachedInnerGap: InnerGapCacheEntry?
+    @ObservationIgnored var cachedBorderConfig: BorderConfigCacheEntry?
 
     init(
         settings: SettingsStore,
@@ -232,19 +302,26 @@ final class WMController {
         workspaceBarIconResolver: WorkspaceBarIconResolver? = nil
     ) {
         self.settings = settings
+        presentationShortcutCache = PresentationShortcutCache(bindings: settings.hotkeyBindings)
         appliedBorderLayoutConfig = BorderLayoutConfig(
             enabled: settings.borders.enabled,
             width: CGFloat(settings.borders.width)
         )
         self.workspaceBarIconResolver = workspaceBarIconResolver
             ?? WorkspaceBarIconResolver(settingsFileURL: settings.settingsFileURL)
-        motionPolicy = MotionPolicy(animationsEnabled: settings.animationsEnabled)
+        motionPolicy = MotionPolicy(
+            animationsEnabled: settings.animationsEnabled,
+            animationSpeed: settings.animationSpeed
+        )
         self.hiddenBarController = hiddenBarController ?? HiddenBarController(settings: settings)
+        appVolumeMixer = AppVolumeMixer(settings: settings)
         self.clipboardHistoryDirectory = clipboardHistoryDirectory
         self.diagnosticsDirectory = diagnosticsDirectory
         traceCaptureCoordinator = RuntimeTraceCaptureCoordinator(diagnosticsDirectory: diagnosticsDirectory)
         self.windowFocusOperations = windowFocusOperations
         self.ownedWindowRegistry = ownedWindowRegistry
+        columnModeToast = ColumnModeToastController(ownedWindowRegistry: ownedWindowRegistry)
+        keyboardModeIndicator = KeyboardModeIndicatorController(ownedWindowRegistry: ownedWindowRegistry)
         workspaceManager = WorkspaceManager(settings: settings)
         focusPolicyEngine = FocusPolicyEngine()
         if self.workspaceBarIconResolver.synchronize(
@@ -254,6 +331,7 @@ final class WMController {
         }
         stackEngine = StackLayoutEngine()
         configureInputRouting()
+        configureMotionCallbacks()
         configureSurfaceCallbacks()
         configureWorldCallbacks()
         configureFocusAndMenuCallbacks()
@@ -262,6 +340,15 @@ final class WMController {
 }
 
 extension WMController {
+    private struct BorderLayoutConfig: Equatable {
+        let enabled: Bool
+        let width: CGFloat
+
+        func clearance(scale: CGFloat) -> CGFloat {
+            BorderConfig.layoutClearance(enabled: enabled, width: width, scale: scale)
+        }
+    }
+
     func setEnabled(_ enabled: Bool) {
         desiredEnabled = enabled
         if enabled {
@@ -298,14 +385,13 @@ extension WMController {
         let shouldEnableHotkeys = desiredHotkeysEnabled
             && isEnabled
             && hasStartedServices
-            && !serviceLifecycleManager.isSecureInputActive
         hotkeysEnabled = shouldEnableHotkeys
         if shouldEnableHotkeys {
             hotkeys.start()
         } else {
             hotkeys.stop()
         }
-        refreshHotkeyFailureSnapshots()
+        refreshHotkeyPresentation()
     }
 
     func borderSettingsChanged() {
@@ -331,45 +417,10 @@ extension WMController {
         }
     }
 
-    @discardableResult
-    func toggleWorkspaceBarVisibility() -> Bool {
-        pruneHiddenWorkspaceBarMonitorIds()
-
-        guard let monitor = monitorForInteraction() else { return false }
-        let resolved = settings.workspaceBar.resolved(for: monitor)
-        guard resolved.enabled else { return false }
-
-        if hiddenWorkspaceBarMonitorIds.contains(monitor.id) {
-            hiddenWorkspaceBarMonitorIds.remove(monitor.id)
-        } else {
-            hiddenWorkspaceBarMonitorIds.insert(monitor.id)
-        }
-
-        workspaceManager.invalidateAllLayouts()
-        layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
-        surfaceReconciler.noteWorldChanged()
-        hiddenBarController.dismissPanel()
-        return true
-    }
-
-    @discardableResult
-    func synchronizeWorkspaceBarIconOverrides(
-        forceReload: Bool = false,
-        forceReloadBundleId: String? = nil
-    ) -> Bool {
-        guard workspaceBarIconResolver.synchronize(
-            overrides: settings.workspaceBar.iconOverrides,
-            forceReload: forceReload,
-            forceReloadBundleId: forceReloadBundleId
-        ) else {
-            return false
-        }
-        workspaceBarIconResolutionRevision += 1
-        return true
-    }
-
     func setFocusFollowsMouse(_ enabled: Bool) {
         focusFollowsMouseEnabled = enabled
+        mouseEventHandler.reconcileMouseMoveSubscription()
+        surfaceReconciler.noteWorldChanged()
         guard !enabled,
               let request = intentLedger.activeManagedRequest,
               request.origin == .focusFollowsMouse
@@ -383,58 +434,10 @@ extension WMController {
         moveMouseToFocusedWindowEnabled = enabled
     }
 
-    func syncWorkspaceBarRevealMonitor() {
-        guard hasStartedServices,
-              settings.workspaceBar.revealModifier != .off,
-              workspaceBarRefreshIsEnabled
-        else {
-            workspaceBarRevealMonitor.stop()
-            return
-        }
-
-        workspaceBarRevealMonitor.start(
-            modifier: settings.workspaceBar.revealModifier,
-            holdMilliseconds: settings.workspaceBar.revealHoldMilliseconds
-        )
-    }
-
-    func setWorkspaceBarRevealHeld(_ revealed: Bool) {
-        guard isWorkspaceBarRevealHeld != revealed else { return }
-        isWorkspaceBarRevealHeld = revealed
-        surfaceReconciler.noteWorldChanged()
-    }
-
-    func resetWorkspaceBarReveal() {
-        workspaceBarRevealMonitor.resetReveal()
-    }
-
     func refreshHotkeyFailureSnapshots() {
         hotkeyRegistrationFailures = hotkeys.registrationFailures
         systemHyperTriggerFailure = hotkeys.systemHyperTriggerFailure
-    }
-
-    var statusBarRefreshIsEnabled: Bool {
-        statusBarController != nil && settings.statusBar.showWorkspaceName
-    }
-
-    var hasWorkspaceBarDataConsumers: Bool {
-        workspaceBarRefreshIsEnabled
-            || statusBarRefreshIsEnabled
-            || ipcApplicationBridge?.hasSubscribers(for: .workspaceBar) == true
-            || ipcApplicationBridge?.hasSubscribers(for: .windowsChanged) == true
-            || ipcApplicationBridge?.hasSubscribers(for: .layoutChanged) == true
-    }
-
-    func isWorkspaceBarConfiguredVisible(on monitor: Monitor, resolved: ResolvedBarSettings) -> Bool {
-        guard resolved.enabled, !hiddenWorkspaceBarMonitorIds.contains(monitor.id) else { return false }
-        return settings.workspaceBar.revealModifier == .off || isWorkspaceBarRevealHeld
-    }
-
-    func pruneHiddenWorkspaceBarMonitorIds() {
-        hiddenWorkspaceBarMonitorIds = hiddenWorkspaceBarMonitorIds.filter { monitorId in
-            guard let monitor = workspaceManager.monitor(byId: monitorId) else { return false }
-            return settings.workspaceBar.resolved(for: monitor).enabled
-        }
+        windowSwitcherInputAvailable = hotkeys.isWindowSwitcherAvailable
     }
 
     func handleRuntimeInvalidation(
@@ -442,13 +445,9 @@ extension WMController {
         domains: InvalidationDomain,
         surfaceScope: SessionSurfaceInvalidationScope
     ) {
+        pruneEdgePictures()
         layoutRefreshController.workspaceSwipe.handleInvalidation(workspaceId: workspaceId, domains: domains)
-        switch surfaceScope {
-        case .full:
-            surfaceReconciler.noteWorldChanged()
-        case .border:
-            surfaceReconciler.noteBorderChanged()
-        }
+        surfaceReconciler.noteInvalidation(surfaceScope)
         guard domains.contains(.workspace) || domains.contains(.fullscreen) else { return }
         guard runtimeFrameJobCancellationSuppressionDepth == 0 else { return }
         cancelPendingFrameJobsForInvalidation(workspaceId: workspaceId)
@@ -481,11 +480,16 @@ extension WMController {
     func syncMouseWarpPolicy(for monitors: [Monitor]? = nil) -> Bool {
         let effectiveMonitors = monitors ?? workspaceManager.monitors
         let shouldEnable = shouldUseMouseWarp(for: effectiveMonitors)
-
+        if shouldEnable, hasStartedServices, settings.pointer.enabled {
+            pointerEdgeBarrier.start()
+        } else {
+            pointerEdgeBarrier.stop()
+        }
+        publishPointerEdgeTopology()
+        mouseEventHandler.reconcileMouseMoveSubscription()
         guard shouldEnable != isMouseWarpPolicyEnabled else {
             return shouldEnable
         }
-
         if shouldEnable {
             mouseWarpHandler.setup()
         } else {
@@ -497,12 +501,8 @@ extension WMController {
     }
 
     func resetMouseWarpPolicy() {
+        pointerEdgeBarrier.stop()
         mouseWarpHandler.cleanup()
         isMouseWarpPolicyEnabled = false
-    }
-
-    func cleanupUIOnStop() {
-        workspaceBarRevealMonitor.stop()
-        workspaceBarManager.cleanup()
     }
 }

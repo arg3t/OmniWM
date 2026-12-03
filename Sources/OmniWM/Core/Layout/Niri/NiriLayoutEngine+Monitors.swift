@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -53,15 +53,21 @@ extension NiriLayoutEngine {
     func updateMonitorSettings(_ settings: ResolvedNiriSettings, for monitorId: Monitor.ID) {
         assertSanctionedMutation()
         monitors[monitorId]?.resolvedSettings = settings
+        refreshEdgePeeksPossible()
     }
 
     func globalResolvedSettings() -> ResolvedNiriSettings {
         ResolvedNiriSettings(
             visibleContainerCount: visibleContainerCount,
+            defaultContainerPrimarySpan: defaultContainerPrimarySpan.map(Double.init),
             centerFocusedColumn: centerFocusedColumn,
             alwaysCenterSingleColumn: alwaysCenterSingleColumn,
             singleWindowFit: singleWindowFit,
-            infiniteLoop: infiniteLoop
+            infiniteLoop: infiniteLoop,
+            edgeOverscroll: edgeOverscroll,
+            edgePeekShare: edgePeekShare,
+            fitsVisibleContainerCount: policies.fitsVisibleContainerCount,
+            opensNewWindowsAtAppWidth: policies.opensNewWindowsAtAppWidth
         )
     }
 
@@ -96,8 +102,6 @@ extension NiriLayoutEngine {
         effectiveSettings(in: workspaceId).infiniteLoop
     }
 
-    /// Reassign a single workspace without pruning unrelated workspaces
-    /// that are omitted from the request.
     func moveWorkspace(
         _ workspaceId: WorkspaceDescriptor.ID,
         to monitorId: Monitor.ID,
@@ -109,8 +113,6 @@ extension NiriLayoutEngine {
         attachWorkspaceRootIfNeeded(workspaceId, to: targetMonitor)
     }
 
-    /// Reconcile the authoritative full workspace-to-monitor assignment set
-    /// during monitor sync and prune stale duplicate roots.
     func syncWorkspaceAssignments(
         _ assignments: [(workspaceId: WorkspaceDescriptor.ID, monitor: Monitor)],
         orientations: [Monitor.ID: Monitor.Orientation] = [:]
@@ -147,6 +149,15 @@ extension NiriLayoutEngine {
         return nil
     }
 
+    func invalidateCachedPrimarySpans() {
+        assertSanctionedMutation()
+        for state in states.values {
+            for column in state.root.columns {
+                column.invalidateCachedPrimarySpans()
+            }
+        }
+    }
+
     func monitorForWorkspace(_ workspaceId: WorkspaceDescriptor.ID) -> NiriMonitor? {
         for niriMonitor in monitors.values where niriMonitor.containsWorkspace(workspaceId) {
             return niriMonitor
@@ -175,7 +186,9 @@ extension NiriLayoutEngine {
     }
 
     private func rederiveAutomaticContainerSpans(in root: NiriRoot, for monitor: NiriMonitor) {
-        guard defaultContainerPrimarySpan == nil else { return }
+        guard !policies.keepsSizesOnDisplayMove,
+              effectiveSettings(for: monitor.id).defaultContainerPrimarySpan == nil
+        else { return }
         let reset = resolvedContainerResetPrimarySpan(for: monitor.id)
         switch monitor.orientation {
         case .horizontal:
@@ -194,6 +207,8 @@ extension NiriLayoutEngine {
             {
                 column.height = .proportion(reset.proportion)
                 column.savedHeight = nil
+                column.heightAnimation = nil
+                column.targetHeight = nil
             }
         }
     }

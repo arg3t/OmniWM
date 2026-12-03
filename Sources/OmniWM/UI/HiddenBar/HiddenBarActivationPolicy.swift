@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -25,6 +25,11 @@ enum HiddenBarActivationPolicy {
             }
             let matches = freshSameProcessItems.filter { $0.semanticIdentity == semanticIdentity }
             return matches.count == 1 ? matches[0] : nil
+        }
+        if cachedSameProcessItems.count == 1, freshSameProcessItems.count == 1,
+           let item = freshSameProcessItems.first, item.semanticIdentity == nil
+        {
+            return item
         }
         guard let cachedIcon = cachedIcons[key] else { return nil }
         guard cachedSameProcessItems.allSatisfy({ cachedIcons[$0.key] != nil }),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -33,6 +33,14 @@ extension WorkspaceManager {
         windowQueries.windows(in: workspace, mode: .floating)
     }
 
+    func isFloatingWindowDisplayable(_ entry: borrowing WindowState) -> Bool {
+        guard entry.mode == .floating,
+              entry.layoutReason == .standard,
+              !isWindowSuppressedByMacOS(entry)
+        else { return false }
+        return !isHiddenInCorner(entry.token)
+    }
+
     private func barVisibleFloatingEntries(in workspace: WorkspaceDescriptor.ID) -> [WindowState] {
         floatingEntries(in: workspace).filter {
             !isScratchpadToken($0.token) && hiddenState(for: $0.token)?.isScratchpad != true
@@ -45,6 +53,14 @@ extension WorkspaceManager {
 
     func entry(for token: WindowToken) -> WindowState? {
         windowQueries.entry(for: token)
+    }
+
+    func withEntry<Result>(_ token: WindowToken, _ read: (borrowing WindowState) -> Result) -> Result? {
+        windowQueries.withEntry(token, read)
+    }
+
+    func withEntry<Result>(forWindowId windowId: Int, _ read: (borrowing WindowState) -> Result) -> Result? {
+        windowQueries.withEntry(forWindowId: windowId, read)
     }
 
     func entry(for handle: WindowHandle) -> WindowState? {

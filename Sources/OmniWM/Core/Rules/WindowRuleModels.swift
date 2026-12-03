@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -45,13 +45,24 @@ enum ManualWindowOverride: String, Codable, Equatable {
 struct ManagedWindowRuleEffects: Equatable, Sendable {
     var minWidth: Double?
     var minHeight: Double?
-    var matchedRuleId: UUID?
 
     static let none = ManagedWindowRuleEffects()
 }
 
+struct WindowRuleProvenance: Equatable, Sendable {
+    var layout: UUID?
+    var workspace: UUID?
+    var minWidth: UUID?
+    var minHeight: UUID?
+    var initialContainerPrimarySpan: UUID?
+    var scratchpad: UUID?
+
+    static let none = WindowRuleProvenance()
+}
+
 struct ManagedWindowAdmissionHints: Equatable, Sendable {
     var initialNiriContainerPrimarySpan: Double?
+    var scratchpad: ScratchpadIndex?
 
     static let none = ManagedWindowAdmissionHints()
 }
@@ -61,8 +72,10 @@ struct WindowDecision: Equatable, Sendable {
     let source: WindowDecisionSource
     let layoutDecisionKind: WindowDecisionLayoutKind
     let workspaceName: String?
+    var assignToWorkspaceForAllWindows = false
     let ruleEffects: ManagedWindowRuleEffects
     let admissionHints: ManagedWindowAdmissionHints
+    let ruleProvenance: WindowRuleProvenance
     let heuristicReasons: [AXWindowHeuristicReason]
     let deferredReason: WindowDecisionDeferredReason?
 

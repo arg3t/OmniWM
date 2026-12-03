@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -176,6 +176,13 @@ enum AXWindowService {
         return pinnedElements[windowId]
     }
 
+    static func unpinAXElement(for windowId: UInt32, matching element: AXUIElement) {
+        pinnedElementsLock.lock()
+        defer { pinnedElementsLock.unlock() }
+        guard let current = pinnedElements[windowId], CFEqual(current, element) else { return }
+        pinnedElements.removeValue(forKey: windowId)
+    }
+
     static func pinnedWindowId(for windowId: UInt32) -> CGWindowID? {
         guard let pinned = pinnedAXElement(for: windowId) else { return nil }
         var resolvedWindowId: CGWindowID = 0
@@ -186,6 +193,20 @@ enum AXWindowService {
     private static let titleCacheCap = 512
     @MainActor private static var titleCache: [UInt32: String?] = [:]
     @MainActor private static var titleInsertionOrder: [UInt32] = []
+
+    @MainActor
+    static func cachedTitle(windowId: UInt32) -> String? {
+        titleCache[windowId] ?? nil
+    }
+
+    @MainActor
+    static func withCachedTitle<R>(windowId: UInt32, _ read: (borrowing String?) -> R) -> R {
+        guard let index = titleCache.index(forKey: windowId) else { return read(nil) }
+        func project(_ title: inout String?) -> R {
+            read(title)
+        }
+        return project(&titleCache.values[index])
+    }
 
     @MainActor
     static func titlePreferFast(windowId: UInt32) -> String? {
@@ -213,7 +234,7 @@ enum AXWindowService {
     }
 
     @MainActor
-    private static func storeTitleCacheEntry(windowId: UInt32, title: String?) {
+    static func storeTitleCacheEntry(windowId: UInt32, title: String?) {
         if titleCache.index(forKey: windowId) == nil {
             titleInsertionOrder.append(windowId)
         }
@@ -240,14 +261,19 @@ enum AXWindowService {
         } succeeded: { $0 != nil }
     }
 
-    static func isSizeSettable(_ window: AXWindowRef) -> Bool {
-        return MainThreadAXSpanTrace.measure(.readSizeSettable, windowId: window.windowId) {
-            var settable = DarwinBoolean(false)
-            return AXUIElementIsAttributeSettable(
-                window.element,
-                kAXSizeAttribute as CFString,
-                &settable
-            ) == .success && settable.boolValue
+    static func sizeSettable(_ window: AXWindowRef) -> Bool? {
+        MainThreadAXSpanTrace.measure(.readSizeSettable, windowId: window.windowId) {
+            sizeSettable(window.element)
+        }
+    }
+
+    static func sizeSettable(_ element: AXUIElement) -> Bool? {
+        var settable = DarwinBoolean(false)
+        let status = AXUIElementIsAttributeSettable(element, kAXSizeAttribute as CFString, &settable)
+        switch status {
+        case .success: return settable.boolValue
+        case .attributeUnsupported: return false
+        default: return nil
         }
     }
 
@@ -276,20 +302,55 @@ enum AXWindowService {
         } succeeded: { $0.role != nil }
     }
 
+    static func pinnedAXWindowRef(for windowId: UInt32, pid: pid_t) -> AXWindowRef? {
+        guard let pinned = pinnedAXElement(for: windowId) else { return nil }
+        var winId: CGWindowID = 0
+        let result = MainThreadAXSpanTrace.measure(.lookupPinnedWindowID, pid: pid, windowId: Int(windowId)) {
+            _AXUIElementGetWindow(pinned, &winId)
+        } succeeded: { $0 == .success } status: { $0.rawValue } resolvedWindowId: {
+            $0 == .success ? Int(winId) : nil
+        }
+        if result == .success, winId == windowId {
+            return AXWindowRef(element: pinned, windowId: Int(winId))
+        }
+        unpinAXElement(for: windowId, matching: pinned)
+        return nil
+    }
+
+    static func uncachedWindowRef(
+        windowId: UInt32,
+        pid: pid_t,
+        deadline: TimeInterval,
+        checkCancellation: () throws -> Void
+    ) throws -> AXWindowRef? {
+        func checkOperation() throws {
+            try checkCancellation()
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw AXWindowEnumerationError.timedOut
+            }
+        }
+        try checkOperation()
+        let windows = try AXWindowEnumerationInspector.applicationWindowElements(
+            AXUIElementCreateApplication(pid),
+            deadline: deadline,
+            checkCancellation: checkOperation
+        )
+        for window in windows {
+            guard try AXWindowEnumerationInspector.windowId(
+                for: window,
+                deadline: deadline,
+                checkCancellation: checkOperation
+            ) == Int(windowId) else { continue }
+            try checkOperation()
+            return AXWindowRef(element: window, windowId: Int(windowId))
+        }
+        try checkOperation()
+        return nil
+    }
+
     static func axWindowRef(for windowId: UInt32, pid: pid_t) -> AXWindowRef? {
         MainThreadAXSpanTrace.measure(.lookupWindowRef, pid: pid, windowId: Int(windowId)) {
-            if let pinned = pinnedAXElement(for: windowId) {
-                var winId: CGWindowID = 0
-                let result = MainThreadAXSpanTrace.measure(.lookupPinnedWindowID, pid: pid, windowId: Int(windowId)) {
-                    _AXUIElementGetWindow(pinned, &winId)
-                } succeeded: { $0 == .success } status: { $0.rawValue } resolvedWindowId: {
-                    $0 == .success ? Int(winId) : nil
-                }
-                if result == .success, winId == windowId {
-                    return AXWindowRef(element: pinned, windowId: Int(winId))
-                }
-                unpinAXElement(for: windowId)
-            }
+            if let pinned = pinnedAXWindowRef(for: windowId, pid: pid) { return pinned }
 
             let appElement = AXUIElementCreateApplication(pid)
             var windowsRef: CFTypeRef?

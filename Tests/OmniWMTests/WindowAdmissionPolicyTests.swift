@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Foundation
@@ -78,8 +78,7 @@ final class WindowAdmissionPolicyTests: XCTestCase {
         let axRef = WindowAdmissionTestSupport.axRef(for: token)
         let ruleEffects = ManagedWindowRuleEffects(
             minWidth: 640,
-            minHeight: 480,
-            matchedRuleId: UUID()
+            minHeight: 480
         )
         let admissionHints = ManagedWindowAdmissionHints(
             initialNiriContainerPrimarySpan: 0.4
@@ -94,6 +93,7 @@ final class WindowAdmissionPolicyTests: XCTestCase {
             admissionHints: admissionHints
         )
         controller.axEventHandler.windowInfoProvider = { _ in nil }
+        controller.axEventHandler.windowInfoBatchProvider = { _ in nil }
 
         let evaluation = controller.evaluateWindowDisposition(
             axRef: axRef,
@@ -266,82 +266,30 @@ final class WindowAdmissionPolicyTests: XCTestCase {
         XCTAssertTrue(WMController.isMeaningfulAdmissionFrame(CGRect(x: 0, y: 0, width: 640, height: 480)))
     }
 
-    func testExplicitUserRuleCannotBypassTilingManageability() {
+    func testNewAdmissionRequiresManageableGeometry() {
         let controller = WindowAdmissionTestSupport.controller()
-        let pid: pid_t = 467_101
-        let windowId = 467_102
-        let windowInfo = WindowServerInfo(
-            id: UInt32(windowId),
-            pid: pid,
-            level: 0,
-            frame: CGRect(x: 0, y: 0, width: 1, height: 1)
-        )
-        let evaluation = explicitProxyEvaluation(pid: pid, windowId: windowId, windowInfo: windowInfo)
-
-        XCTAssertTrue(
-            controller.shouldDeferAdmission(
-                evaluation: evaluation,
-                axRef: AXWindowRef(element: AXUIElementCreateApplication(pid), windowId: windowId),
-                mode: .tiling,
-                windowInfo: windowInfo
+        let token = WindowToken(pid: 467_101, windowId: 467_102)
+        let axRef = WindowAdmissionTestSupport.axRef(for: token)
+        let proxyFrame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let validFrame = CGRect(x: 0, y: 0, width: 420, height: 260)
+        let cases: [(TrackedWindowMode, Bool?, CGRect, TrackedWindowMode?)] = [
+            (.tiling, true, proxyFrame, nil),
+            (.floating, false, proxyFrame, nil),
+            (.floating, false, validFrame, .floating),
+            (.tiling, false, proxyFrame, nil),
+            (.tiling, nil, validFrame, nil)
+        ]
+        for (mode, isSizeSettable, frame, expected) in cases {
+            let windowInfo = WindowServerInfo(id: UInt32(token.windowId), pid: token.pid, level: 0, frame: frame)
+            let evaluation = explicitProxyEvaluation(
+                pid: token.pid, windowId: token.windowId, windowInfo: windowInfo,
+                disposition: mode == .floating ? .floating : .managed, isSizeSettable: isSizeSettable
             )
-        )
-    }
-
-    func testNewFloatingAdmissionRejectsOneByOneProxyGeometry() {
-        let controller = WindowAdmissionTestSupport.controller()
-        let pid: pid_t = 467_103
-        let windowId = 467_104
-        let windowInfo = WindowServerInfo(
-            id: UInt32(windowId),
-            pid: pid,
-            level: 0,
-            frame: CGRect(x: 0, y: 0, width: 1, height: 1)
-        )
-        let evaluation = explicitProxyEvaluation(
-            pid: pid,
-            windowId: windowId,
-            windowInfo: windowInfo,
-            disposition: .floating,
-            isSizeSettable: false
-        )
-
-        XCTAssertTrue(
-            controller.shouldDeferAdmission(
-                evaluation: evaluation,
-                axRef: AXWindowRef(element: AXUIElementCreateApplication(pid), windowId: windowId),
-                mode: .floating,
-                windowInfo: windowInfo
+            XCTAssertEqual(
+                controller.resolveWindowAdmission(evaluation: evaluation, axRef: axRef, requestedMode: mode)?.mode,
+                expected
             )
-        )
-    }
-
-    func testFixedSizeFloatingAdmissionDoesNotRequireSettableSize() {
-        let controller = WindowAdmissionTestSupport.controller()
-        let pid: pid_t = 467_105
-        let windowId = 467_106
-        let windowInfo = WindowServerInfo(
-            id: UInt32(windowId),
-            pid: pid,
-            level: 0,
-            frame: CGRect(x: 0, y: 0, width: 420, height: 260)
-        )
-        let evaluation = explicitProxyEvaluation(
-            pid: pid,
-            windowId: windowId,
-            windowInfo: windowInfo,
-            disposition: .floating,
-            isSizeSettable: false
-        )
-
-        XCTAssertFalse(
-            controller.shouldDeferAdmission(
-                evaluation: evaluation,
-                axRef: AXWindowRef(element: AXUIElementCreateApplication(pid), windowId: windowId),
-                mode: .floating,
-                windowInfo: windowInfo
-            )
-        )
+        }
     }
 
     func testExistingFloatingWindowBypassesTemporaryProxyGeometry() throws {
@@ -372,57 +320,51 @@ final class WindowAdmissionPolicyTests: XCTestCase {
             isSizeSettable: false
         )
 
-        XCTAssertFalse(
-            controller.axEventHandler.deferAdmissionIfNeeded(
+        XCTAssertEqual(
+            controller.resolveWindowAdmission(
                 evaluation: evaluation,
                 axRef: axRef,
-                token: token,
-                mode: .floating,
-                existingEntry: controller.workspaceManager.entry(for: token)
-            )
+                requestedMode: .floating,
+                existingMode: controller.workspaceManager.entry(for: token)?.mode
+            )?.mode,
+            .floating
         )
         XCTAssertNil(controller.axEventHandler.admissionRetryStateByWindowId[UInt32(token.windowId)])
     }
 
-    func testNewDegenerateFloatingAdmissionUsesBoundedCandidateRetry() throws {
+    func testLiveCreateFloatsReadOnlyWindowAtItsAppKitFrame() {
         let controller = WindowAdmissionTestSupport.controller()
-        let token = WindowToken(pid: 467_109, windowId: 467_110)
-        let axRef = AXWindowRef(element: AXUIElementCreateApplication(token.pid), windowId: token.windowId)
+        let token = WindowToken(pid: 467_115, windowId: 467_116)
+        let windowId = UInt32(token.windowId)
         let windowInfo = WindowServerInfo(
-            id: UInt32(token.windowId),
+            id: windowId,
             pid: token.pid,
             level: 0,
-            frame: CGRect(x: 0, y: 0, width: 1, height: 1)
+            frame: CGRect(x: 120, y: 80, width: 420, height: 260)
         )
         let evaluation = explicitProxyEvaluation(
             pid: token.pid,
             windowId: token.windowId,
             windowInfo: windowInfo,
-            disposition: .floating,
             isSizeSettable: false
         )
+        controller.windowDispositionEvaluationForTests = { _ in evaluation }
 
-        XCTAssertTrue(
-            controller.axEventHandler.deferAdmissionIfNeeded(
-                evaluation: evaluation,
-                axRef: axRef,
-                token: token,
-                mode: .floating,
-                existingEntry: nil,
-                placementOrigin: .discovery
-            )
-        )
-        let state = try XCTUnwrap(
-            controller.axEventHandler.admissionRetryStateByWindowId[UInt32(token.windowId)]
-        )
-        XCTAssertEqual(state.reason, .degenerateGeometry)
-        XCTAssertEqual(state.attempt, 1)
-        guard case let .candidate(triggerToken, _, placementOrigin) = state.trigger else {
-            return XCTFail("Expected candidate retry")
+        guard case let .prepared(candidate) = controller.axEventHandler.prepareCreateCandidate(
+            windowId: windowId,
+            windowInfo: windowInfo,
+            fallbackToken: token,
+            fallbackAXRef: WindowAdmissionTestSupport.axRef(for: token)
+        ) else {
+            return XCTFail("Expected a prepared create")
         }
-        XCTAssertEqual(triggerToken, token)
-        XCTAssertEqual(placementOrigin, .discovery)
-        controller.axEventHandler.cancelCreatedWindowRetry(windowId: UInt32(token.windowId))
+        controller.axEventHandler.trackPreparedCreate(candidate)
+
+        XCTAssertEqual(controller.workspaceManager.entry(for: token)?.mode, .floating)
+        XCTAssertEqual(
+            controller.workspaceManager.floatingState(for: token)?.lastFrame,
+            ScreenCoordinateSpace.toAppKit(rect: windowInfo.frame)
+        )
     }
 
     func testTraceSequenceThirteenRejectsStructurallyExternalSurfaceBeforeGeometryRetry() throws {
@@ -508,7 +450,7 @@ final class WindowAdmissionPolicyTests: XCTestCase {
         controller.axEventHandler.cancelCreatedWindowRetry(windowId: windowId)
     }
 
-    func testManualTilePromotionPreservesExistingFloatingWindowWhenFactsAreUnavailable() throws {
+    func testManualTilePromotionPreservesExistingFloatingWindowWhenFactsAreUnavailable() async throws {
         let controller = WindowAdmissionTestSupport.controller()
         let workspaceId = try XCTUnwrap(
             controller.workspaceManager.workspaceId(for: "1", createIfMissing: true)
@@ -542,9 +484,10 @@ final class WindowAdmissionPolicyTests: XCTestCase {
         XCTAssertNil(controller.workspaceManager.manualLayoutOverride(for: token))
         XCTAssertEqual(controller.workspaceManager.nativeFocusOwner, .managed(token))
         controller.axEventHandler.handleCGSEvent(.destroyed(windowId: UInt32(windowId), spaceId: 0))
+        await controller.axEventHandler.lifecycleQueries.task?.value
     }
 
-    func testSingleToggleTileableFloatingDecisionTransitionsToTilingWithoutSecondInvocation() throws {
+    func testTileableEvaluationAllowsForcedTilingTransitionAfterFloatingToggle() throws {
         let controller = WindowAdmissionTestSupport.controller()
         defer {
             controller.hasStartedServices = false
@@ -611,13 +554,13 @@ final class WindowAdmissionPolicyTests: XCTestCase {
             )
         )
         XCTAssertEqual(tileableEvaluation.decision.trackedMode, .tiling)
-        XCTAssertFalse(
-            controller.shouldDeferAdmission(
+        XCTAssertEqual(
+            controller.resolveWindowAdmission(
                 evaluation: tileableEvaluation,
                 axRef: axRef,
-                mode: .tiling,
-                windowInfo: tileableEvaluation.facts.windowServer
-            )
+                requestedMode: .tiling
+            )?.mode,
+            .tiling
         )
 
         XCTAssertTrue(
@@ -637,7 +580,7 @@ private func explicitProxyEvaluation(
     windowId: Int,
     windowInfo: WindowServerInfo,
     disposition: WindowDecisionDisposition = .managed,
-    isSizeSettable: Bool = true
+    isSizeSettable: Bool? = true
 ) -> WMController.WindowDecisionEvaluation {
     let facts = WindowRuleFacts(
         appName: "Proxy",
@@ -667,6 +610,7 @@ private func explicitProxyEvaluation(
             workspaceName: nil,
             ruleEffects: .none,
             admissionHints: .none,
+            ruleProvenance: .none,
             heuristicReasons: [],
             deferredReason: nil
         ),

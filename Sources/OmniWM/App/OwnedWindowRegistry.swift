@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -9,6 +9,7 @@ final class OwnedWindowRegistry {
     static let shared = OwnedWindowRegistry()
 
     private let surfaceCoordinator: SurfaceCoordinator
+    var onWindowWillClose: (@MainActor () -> Void)?
 
     init(surfaceCoordinator: SurfaceCoordinator = .shared) {
         self.surfaceCoordinator = surfaceCoordinator
@@ -30,12 +31,14 @@ final class OwnedWindowRegistry {
     func register(
         _ window: NSWindow,
         surfaceId: String,
-        policy: SurfacePolicy
+        policy: SurfacePolicy,
+        regionProvider: (@MainActor () -> [CGRect])? = nil
     ) {
         surfaceCoordinator.register(
             window: window,
             id: surfaceId,
-            policy: policy
+            policy: policy,
+            regionProvider: regionProvider
         )
     }
 
@@ -55,16 +58,26 @@ final class OwnedWindowRegistry {
         )
     }
 
+    @discardableResult
+    func setManagedFocusRecoverySuppressed(_ suppressed: Bool, for window: NSWindow) -> Bool? {
+        surfaceCoordinator.setManagedFocusRecoverySuppressed(suppressed, for: window)
+    }
+
     func unregister(_ window: NSWindow) {
         surfaceCoordinator.unregister(window: window)
+    }
+
+    func windowWillClose(_ window: NSWindow) {
+        unregister(window)
+        onWindowWillClose?()
     }
 
     func unregister(surfaceId: String) {
         surfaceCoordinator.unregister(id: surfaceId)
     }
 
-    func contains(point: CGPoint) -> Bool {
-        surfaceCoordinator.containsInteractive(point: point)
+    func contains(point: CGPoint, excluding kinds: [SurfaceKind] = [], excludingWindow: NSWindow? = nil) -> Bool {
+        surfaceCoordinator.containsInteractive(point: point, excluding: kinds, excludingWindow: excludingWindow)
     }
 
     func containsGeometric(point: CGPoint) -> Bool {

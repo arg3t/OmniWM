@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 
@@ -72,33 +72,102 @@ enum MonitorRouting {
         monitors: [Monitor],
         wrapAround: Bool
     ) -> Adjacency {
-        guard let completeLayout = completeLayout(layout, for: monitors) else {
-            return .fallBackToMacOS
+        guard let grid = Grid(layout: layout, monitors: monitors) else { return .fallBackToMacOS }
+        return grid.adjacent(from: source.id, direction: direction, wrapAround: wrapAround)
+    }
+
+    struct Grid {
+        private let monitors: [Monitor]
+        private let cells: [GridCell]
+
+        init?(layout: [MonitorRoutingSettings], monitors: [Monitor]) {
+            guard let completeLayout = MonitorRouting.completeLayout(layout, for: monitors) else { return nil }
+            self.monitors = monitors
+            cells = completeLayout.map { GridCell(column: $0.gridColumn, row: $0.gridRow) }
         }
 
-        let placed = zip(monitors, completeLayout).map { monitor, settings in
-            PlacedMonitor(monitor: monitor, column: settings.gridColumn, row: settings.gridRow)
-        }
-        guard let origin = placed.first(where: { $0.monitor.id == source.id }) else {
-            return .fallBackToMacOS
+        func adjacent(from source: Monitor.ID, direction: Direction, wrapAround: Bool) -> Adjacency {
+            guard let originIndex = monitors.firstIndex(where: { $0.id == source }) else { return .fallBackToMacOS }
+            let origin = cells[originIndex]
+            var nearest: (index: Int, offset: Int)?
+            var farthestBehind: (index: Int, offset: Int)?
+            for index in cells.indices where index != originIndex && cells[index].sharesLine(
+                with: origin,
+                direction: direction
+            ) {
+                let offset = cells[index].offset(from: origin, direction: direction)
+                if offset > 0, offset < nearest?.offset ?? .max { nearest = (index, offset) }
+                if offset < farthestBehind?.offset ?? .max { farthestBehind = (index, offset) }
+            }
+            if let nearest { return .monitor(monitors[nearest.index]) }
+            guard wrapAround, let farthestBehind else { return .edge }
+            return .monitor(monitors[farthestBehind.index])
         }
 
-        let line = placed.filter {
-            $0.monitor.id != origin.monitor.id && $0.sharesLine(with: origin, direction: direction)
-        }
-        let ahead = line.filter { $0.offset(from: origin, direction: direction) > 0 }
-        if let nearest = ahead.min(by: {
-            $0.offset(from: origin, direction: direction) < $1.offset(from: origin, direction: direction)
-        }) {
-            return .monitor(nearest.monitor)
+        func cursorRoute(from source: Monitor.ID, direction: Direction, edgeRatio: CGFloat) -> CursorAdjacency {
+            guard let originIndex = monitors.firstIndex(where: { $0.id == source }) else {
+                return .fallBackToMacOS
+            }
+            let ordered = cursorCandidateIndices(from: originIndex, direction: direction)
+                .sorted { cells[$0].tangentCoordinate(for: direction) < cells[$1].tangentCoordinate(for: direction) }
+            guard !ordered.isEmpty else { return .edge }
+
+            let ratio = min(max(edgeRatio, 0), 1)
+            if ordered.count > 1 {
+                let scaledRatio = ratio * CGFloat(ordered.count)
+                let segmentIndex = min(Int(scaledRatio), ordered.count - 1)
+                return .route(CursorRoute(
+                    monitor: monitors[ordered[segmentIndex]],
+                    destinationRatio: scaledRatio - CGFloat(segmentIndex)
+                ))
+            }
+
+            let targetIndex = ordered[0]
+            let reverseDirection: Direction = switch direction {
+            case .left: .right
+            case .right: .left
+            case .up: .down
+            case .down: .up
+            }
+            let reverse = cursorCandidateIndices(from: targetIndex, direction: reverseDirection)
+                .sorted {
+                    cells[$0].tangentCoordinate(for: reverseDirection) <
+                        cells[$1].tangentCoordinate(for: reverseDirection)
+                }
+            guard reverse.count > 1,
+                  let sourceSegment = reverse.firstIndex(of: originIndex)
+            else {
+                return .route(CursorRoute(monitor: monitors[targetIndex], destinationRatio: ratio))
+            }
+
+            return .route(CursorRoute(
+                monitor: monitors[targetIndex],
+                destinationRatio: (CGFloat(sourceSegment) + ratio) / CGFloat(reverse.count)
+            ))
         }
 
-        guard wrapAround, let wrapped = line.min(by: {
-            $0.offset(from: origin, direction: direction) < $1.offset(from: origin, direction: direction)
-        }) else {
-            return .edge
+        func cursorNeighbors(from source: Monitor.ID, direction: Direction) -> [Monitor]? {
+            guard let originIndex = monitors.firstIndex(where: { $0.id == source }) else { return nil }
+            return cursorCandidateIndices(from: originIndex, direction: direction).map { monitors[$0] }
         }
-        return .monitor(wrapped.monitor)
+
+        private func cursorCandidateIndices(from originIndex: Int, direction: Direction) -> [Int] {
+            let origin = cells[originIndex]
+            var nearestOffset = Int.max
+            var candidates: [Int] = []
+            for index in cells.indices where index != originIndex && cells[index].sharesCursorRoute(
+                with: origin,
+                direction: direction
+            ) {
+                let offset = cells[index].offset(from: origin, direction: direction)
+                if offset < nearestOffset {
+                    nearestOffset = offset
+                    candidates.removeAll(keepingCapacity: true)
+                }
+                if offset == nearestOffset { candidates.append(index) }
+            }
+            return candidates
+        }
     }
 
     static func cursorRoute(
@@ -108,47 +177,8 @@ enum MonitorRouting {
         layout: [MonitorRoutingSettings],
         monitors: [Monitor]
     ) -> CursorAdjacency {
-        guard let placed = placedLayout(layout, for: monitors),
-              let origin = placed.first(where: { $0.monitor.id == source.id })
-        else {
-            return .fallBackToMacOS
-        }
-
-        let ordered = cursorCandidates(from: origin, direction: direction, placed: placed)
-            .sorted { $0.tangentCoordinate(for: direction) < $1.tangentCoordinate(for: direction) }
-        guard !ordered.isEmpty else { return .edge }
-
-        let ratio = min(max(edgeRatio, 0), 1)
-        if ordered.count > 1 {
-            let scaledRatio = ratio * CGFloat(ordered.count)
-            let targetIndex = min(Int(scaledRatio), ordered.count - 1)
-            return .route(CursorRoute(
-                monitor: ordered[targetIndex].monitor,
-                destinationRatio: scaledRatio - CGFloat(targetIndex)
-            ))
-        }
-
-        let target = ordered[0]
-        let reverseDirection: Direction = switch direction {
-        case .left: .right
-        case .right: .left
-        case .up: .down
-        case .down: .up
-        }
-        let reverse = cursorCandidates(from: target, direction: reverseDirection, placed: placed)
-            .sorted {
-                $0.tangentCoordinate(for: reverseDirection) < $1.tangentCoordinate(for: reverseDirection)
-            }
-        guard reverse.count > 1,
-              let sourceIndex = reverse.firstIndex(where: { $0.monitor.id == source.id })
-        else {
-            return .route(CursorRoute(monitor: target.monitor, destinationRatio: ratio))
-        }
-
-        return .route(CursorRoute(
-            monitor: target.monitor,
-            destinationRatio: (CGFloat(sourceIndex) + ratio) / CGFloat(reverse.count)
-        ))
+        guard let grid = Grid(layout: layout, monitors: monitors) else { return .fallBackToMacOS }
+        return grid.cursorRoute(from: source.id, direction: direction, edgeRatio: edgeRatio)
     }
 
     static func cursorNeighbors(
@@ -157,50 +187,8 @@ enum MonitorRouting {
         layout: [MonitorRoutingSettings],
         monitors: [Monitor]
     ) -> [Monitor]? {
-        cursorCandidates(
-            from: source,
-            direction: direction,
-            layout: layout,
-            monitors: monitors
-        )?.map(\.monitor)
-    }
-
-    private static func cursorCandidates(
-        from source: Monitor,
-        direction: Direction,
-        layout: [MonitorRoutingSettings],
-        monitors: [Monitor]
-    ) -> [PlacedMonitor]? {
-        guard let placed = placedLayout(layout, for: monitors),
-              let origin = placed.first(where: { $0.monitor.id == source.id })
-        else {
-            return nil
-        }
-        return cursorCandidates(from: origin, direction: direction, placed: placed)
-    }
-
-    private static func placedLayout(
-        _ layout: [MonitorRoutingSettings],
-        for monitors: [Monitor]
-    ) -> [PlacedMonitor]? {
-        guard let completeLayout = completeLayout(layout, for: monitors) else { return nil }
-        return zip(monitors, completeLayout).map { monitor, settings in
-            PlacedMonitor(monitor: monitor, column: settings.gridColumn, row: settings.gridRow)
-        }
-    }
-
-    private static func cursorCandidates(
-        from origin: PlacedMonitor,
-        direction: Direction,
-        placed: [PlacedMonitor]
-    ) -> [PlacedMonitor] {
-        let candidates = placed.filter {
-            $0.monitor.id != origin.monitor.id && $0.sharesCursorRoute(with: origin, direction: direction)
-        }
-        guard let nearestOffset = candidates.map({ $0.offset(from: origin, direction: direction) }).min() else {
-            return []
-        }
-        return candidates.filter { $0.offset(from: origin, direction: direction) == nearestOffset }
+        guard let grid = Grid(layout: layout, monitors: monitors) else { return nil }
+        return grid.cursorNeighbors(from: source.id, direction: direction)
     }
 
     static func completeLayout(
@@ -244,12 +232,11 @@ enum MonitorRouting {
     }
 }
 
-private struct PlacedMonitor {
-    let monitor: Monitor
+private struct GridCell: Hashable {
     let column: Int
     let row: Int
 
-    func sharesLine(with origin: PlacedMonitor, direction: Direction) -> Bool {
+    func sharesLine(with origin: GridCell, direction: Direction) -> Bool {
         switch direction {
         case .left,
              .right: row == origin.row
@@ -258,7 +245,7 @@ private struct PlacedMonitor {
         }
     }
 
-    func offset(from origin: PlacedMonitor, direction: Direction) -> Int {
+    func offset(from origin: GridCell, direction: Direction) -> Int {
         switch direction {
         case .right: column - origin.column
         case .left: origin.column - column
@@ -267,7 +254,7 @@ private struct PlacedMonitor {
         }
     }
 
-    func sharesCursorRoute(with origin: PlacedMonitor, direction: Direction) -> Bool {
+    func sharesCursorRoute(with origin: GridCell, direction: Direction) -> Bool {
         let forwardOffset = offset(from: origin, direction: direction)
         guard forwardOffset > 0 else { return false }
 
@@ -292,10 +279,4 @@ private struct PlacedMonitor {
             CGFloat(column) + 0.5
         }
     }
-
-}
-
-private struct GridCell: Hashable {
-    let column: Int
-    let row: Int
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -12,12 +12,12 @@ final class WorkspaceBarNotchModeSettingsTests: XCTestCase {
         var export = SettingsExport.defaults()
         export.workspaceBar.notchMode = .splitActiveLeft
         export.workspaceBar.notchActiveZoneWidth = 220
-        let data = try SettingsTOMLCodec.encode(export)
-        let toml = String(decoding: data, as: UTF8.self)
+        let data = try SettingsLuauDocument.initialSource(export)
+        let source = String(decoding: data, as: UTF8.self)
 
-        XCTAssertTrue(toml.contains("notchMode = \"splitActiveLeft\""))
-        XCTAssertTrue(toml.contains("notchActiveZoneWidth = 220"))
-        let decoded = try SettingsTOMLCodec.decode(data)
+        XCTAssertTrue(source.contains("notchMode = \"splitActiveLeft\""))
+        XCTAssertTrue(source.contains("notchActiveZoneWidth = 220"))
+        let decoded = try SettingsLuauFixture.decode(data)
         XCTAssertEqual(decoded.workspaceBar.notchMode, .splitActiveLeft)
         XCTAssertEqual(decoded.workspaceBar.notchActiveZoneWidth, 220)
     }
@@ -32,9 +32,9 @@ final class WorkspaceBarNotchModeSettingsTests: XCTestCase {
             ),
             MonitorBarSettings(monitorName: "External")
         ]
-        let data = try SettingsTOMLCodec.encode(export)
+        let data = try SettingsLuauDocument.initialSource(export)
 
-        let decoded = try SettingsTOMLCodec.decode(data)
+        let decoded = try SettingsLuauFixture.decode(data)
         XCTAssertEqual(decoded.monitorBarSettings.count, 2)
         XCTAssertEqual(decoded.monitorBarSettings[0].notchMode, .splitActiveRight)
         XCTAssertEqual(decoded.monitorBarSettings[0].notchActiveZoneWidth, 240)
@@ -42,23 +42,17 @@ final class WorkspaceBarNotchModeSettingsTests: XCTestCase {
         XCTAssertNil(decoded.monitorBarSettings[1].notchActiveZoneWidth)
     }
 
-    func testLegacyNotchAwareKeySurfacesAsUnknownKey() throws {
-        let withLegacyKey = try defaultsWithReplacements(
-            ("notchMode = \"moveBelowMenuBar\"", "notchMode = \"moveBelowMenuBar\"\nnotchAware = true")
-        )
-
-        XCTAssertTrue(SettingsTOMLCodec.unknownKeyPaths(in: withLegacyKey).contains("workspaceBar.notchAware"))
-        XCTAssertEqual(try SettingsTOMLCodec.decode(withLegacyKey).workspaceBar.notchMode, .moveBelowMenuBar)
-    }
-
     @MainActor
     func testApplyExportClampsNotchActiveZoneWidth() {
         let settings = makeSettingsStore()
 
         var export = SettingsExport.defaults()
+        export.workspaceBar.notchMode = .rightOfNotch
         export.workspaceBar.notchActiveZoneWidth = 12
         settings.applyExport(export)
         XCTAssertEqual(settings.workspaceBar.notchActiveZoneWidth, 100)
+        XCTAssertEqual(settings.workspaceBar.notchMode, .rightOfNotch)
+        XCTAssertEqual(settings.workspaceBar.export().notchMode, .rightOfNotch)
 
         export.workspaceBar.notchActiveZoneWidth = 9999
         settings.applyExport(export)
@@ -96,14 +90,6 @@ final class WorkspaceBarNotchModeSettingsTests: XCTestCase {
         let resolved = settings.workspaceBar.resolved(for: monitor)
         XCTAssertEqual(resolved.notchMode, .off)
         XCTAssertEqual(resolved.notchActiveZoneWidth, 300)
-    }
-
-    private func defaultsWithReplacements(_ replacements: (String, String)...) throws -> Data {
-        var toml = String(decoding: try SettingsTOMLCodec.encode(.defaults()), as: UTF8.self)
-        for (target, replacement) in replacements {
-            toml = toml.replacingOccurrences(of: target, with: replacement)
-        }
-        return Data(toml.utf8)
     }
 
     @MainActor

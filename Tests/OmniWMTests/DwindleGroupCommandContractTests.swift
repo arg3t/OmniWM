@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 import Foundation
 @testable import OmniWM
+import OmniWMAutomation
 import OmniWMIPC
 import XCTest
 
@@ -111,8 +112,8 @@ final class DwindleGroupCommandContractTests: XCTestCase {
 
     func testWindowReorderActionsAreSharedAdvancedActions() throws {
         let cases: [(HotkeyCommand, String, String, IPCCommandName)] = [
-            (.windowMovement(.down), "moveWindowDown", "Reorder Window Down", .windowMovement(.down)),
-            (.windowMovement(.up), "moveWindowUp", "Reorder Window Up", .windowMovement(.up))
+            (.windowMovement(.down), "moveWindowDown", "Move Window to Next Position", .windowMovement(.down)),
+            (.windowMovement(.up), "moveWindowUp", "Move Window to Previous Position", .windowMovement(.up))
         ]
 
         for (command, id, title, ipcName) in cases {
@@ -186,11 +187,11 @@ final class DwindleGroupCommandContractTests: XCTestCase {
 
     func testReusedIPCRequestsRetainCanonicalWireShapes() throws {
         let requests: [IPCCommandRequest] = [
-            .focus(.spatial(direction: .down)),
-            .focus(.windowDownOrTop),
-            .windowMovement(.spatial(direction: .left)),
-            .windowMovement(.up),
-            .column(.move(direction: .down))
+            .init(.focus(.spatial(direction: .down))),
+            .init(.focus(.windowDownOrTop)),
+            .init(.windowMovement(.spatial(direction: .left))),
+            .init(.windowMovement(.up)),
+            .init(.column(.move(direction: .down)))
         ]
 
         for request in requests {
@@ -201,10 +202,10 @@ final class DwindleGroupCommandContractTests: XCTestCase {
 
         XCTAssertEqual(
             try IPCCommandRequest(name: .column(.move), argumentValues: [.direction(.up)]),
-            .column(.move(direction: .up))
+            .init(.column(.move(direction: .up)))
         )
 
-        let data = try JSONEncoder().encode(IPCCommandRequest.column(.move(direction: .down)))
+        let data = try JSONEncoder().encode(IPCCommandRequest(.column(.move(direction: .down))))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let arguments = try XCTUnwrap(object["arguments"] as? [String: Any])
 

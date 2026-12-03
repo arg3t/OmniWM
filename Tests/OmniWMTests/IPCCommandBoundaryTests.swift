@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 import XCTest
 
@@ -55,7 +56,9 @@ final class IPCCommandBoundaryTests: XCTestCase {
             ("switch-workspace-slot", "slotNumber"), ("focus-column", "columnIndex"),
             ("scratchpad-assign", "scratchpadIndex"), ("focus-window-in-column", "windowIndex"),
             ("move-to-workspace-on-monitor", "workspaceNumber"), ("set-workspace-layout", "layout"),
-            ("resize", "axis"), ("resize-focused", "operation"), ("set-container-primary-span", "change")
+            ("open-command-palette-mode", "mode"),
+            ("resize", "axis"), ("resize-focused", "operation"), ("set-container-primary-span", "change"),
+            ("app-open", "appId"), ("app-new-window", "appId")
         ]
         for payload in payloads {
             try assertFailure(#"{"name":"\#(payload.name)"}"#, kind: "keyNotFound", subject: "arguments", path: [])
@@ -149,15 +152,24 @@ final class IPCCommandBoundaryTests: XCTestCase {
 
     private func argument(_ kind: IPCCommandArgumentKind) -> IPCCommandArgumentValue {
         switch kind {
+        case .appID:
+            .appID("example")
         case .direction:
             .direction(.left)
         case .workspaceNumber,
              .columnIndex,
              .windowIndex,
-             .scratchpadIndex:
+             .scratchpadIndex,
+             .visibleContainerCount:
             .integer(1)
         case .layout:
             .layout(.niri)
+        case .paletteMode:
+            .paletteMode(.clipboard)
+        case .switcherDirection:
+            .switcherDirection(.next)
+        case .switcherScope:
+            .switcherScope(.allWorkspaces)
         case .resizeAxis:
             .resizeAxis(.horizontal)
         case .resizeOperation:

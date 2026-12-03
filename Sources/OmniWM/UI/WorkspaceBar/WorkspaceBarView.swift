@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -8,31 +8,51 @@ import SwiftUI
 struct WorkspaceBarView: View {
     let model: WorkspaceBarModel
     var slice: WorkspaceBarIslandSlice = .all
-    var showsSystemStatsButton = false
     @Bindable var motionPolicy: MotionPolicy
-    let onFocusWorkspace: (WorkspaceBarItem) -> Void
-    let onFocusWindow: (WindowHandle) -> Void
-    let onActivateScratchpad: (Int) -> Void
-    var onToggleSystemStats: () -> Void = {}
-    var onSystemStatsAnchorChange: (CGPoint?) -> Void = { _ in }
-    var interaction: WorkspaceBarIslandInteraction?
-    var dragPresentation: WorkspaceBarDragPresentation?
+    var shellSurface: ((String) -> NSView?)?
+    var shaderBackground: (() -> NSView?)?
 
     var body: some View {
+        if model.snapshot.orientation.isVertical, model.zones == nil {
+            ScrollView(.vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+            }
+            .scrollIndicators(.hidden)
+            .frame(width: model.snapshot.barHeight)
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         WorkspaceBarContentView(
             snapshot: model.snapshot,
             slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton,
+            hiddenBarJoinEdge: slice == .secondary ? nil : model.hiddenBarJoinEdge,
+            zones: model.zones,
             animationsEnabled: motionPolicy.animationsEnabled,
-            onFocusWorkspace: onFocusWorkspace,
-            onFocusWindow: onFocusWindow,
-            onActivateScratchpad: onActivateScratchpad,
-            onToggleSystemStats: onToggleSystemStats,
-            onSystemStatsAnchorChange: onSystemStatsAnchorChange
+            shellSurface: shellSurface,
+            shaderBackground: shaderBackground
         )
-        .environment(\.workspaceBarInteraction, interaction)
-        .environment(model)
-        .environment(dragPresentation)
+    }
+}
+
+extension WorkspaceBarView {
+    static func contentThickness(forBarHeight barHeight: CGFloat) -> CGFloat {
+        max(16, barHeight - 4) + 4
+    }
+
+    static func barShape(
+        joinedAt edge: PopupAttachment.Edge?,
+        radius: CGFloat = WorkspaceBarGeometry.cornerRadius
+    ) -> UnevenRoundedRectangle {
+        return UnevenRoundedRectangle(
+            topLeadingRadius: edge == .above || edge == .left ? 0 : radius,
+            bottomLeadingRadius: edge == .below || edge == .left ? 0 : radius,
+            bottomTrailingRadius: edge == .below || edge == .right ? 0 : radius,
+            topTrailingRadius: edge == .above || edge == .right ? 0 : radius,
+            style: .continuous
+        )
     }
 }
 
@@ -40,21 +60,10 @@ struct WorkspaceBarView: View {
 struct WorkspaceBarMeasurementView: View {
     let snapshot: WorkspaceBarSnapshot
     var slice: WorkspaceBarIslandSlice = .all
-    var showsSystemStatsButton = false
 
     var body: some View {
-        WorkspaceBarContentView(
-            snapshot: snapshot,
-            slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton,
-            animationsEnabled: false,
-            onFocusWorkspace: { _ in },
-            onFocusWindow: { _ in },
-            onActivateScratchpad: { _ in },
-            onToggleSystemStats: {},
-            onSystemStatsAnchorChange: { _ in }
-        )
-        .fixedSize(horizontal: true, vertical: false)
+        WorkspaceBarContentView(snapshot: snapshot, slice: slice, animationsEnabled: false)
+            .fixedSize(horizontal: !snapshot.orientation.isVertical, vertical: snapshot.orientation.isVertical)
     }
 }
 
@@ -62,353 +71,94 @@ struct WorkspaceBarMeasurementView: View {
 private struct WorkspaceBarContentView: View {
     let snapshot: WorkspaceBarSnapshot
     var slice: WorkspaceBarIslandSlice = .all
-    var showsSystemStatsButton = false
+    var hiddenBarJoinEdge: PopupAttachment.Edge?
+    var zones: WorkspaceBarZones?
     let animationsEnabled: Bool
-    let onFocusWorkspace: (WorkspaceBarItem) -> Void
-    let onFocusWindow: (WindowHandle) -> Void
-    let onActivateScratchpad: (Int) -> Void
-    let onToggleSystemStats: () -> Void
-    let onSystemStatsAnchorChange: (CGPoint?) -> Void
+    var shellSurface: ((String) -> NSView?)?
+    var shaderBackground: (() -> NSView?)?
 
-    @Environment(\.accessibilityReduceTransparency) private var accessibilityReduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var itemHeight: CGFloat {
-        max(16, snapshot.barHeight - 4)
-    }
-
-    private var iconSize: CGFloat {
-        max(12, itemHeight - 6)
-    }
-
-    private let workspaceSpacing: CGFloat = 8
-    private let windowSpacing: CGFloat = 2
-    private let cornerRadius: CGFloat = 6
-
-    private var backgroundColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(snapshot.backgroundOpacity)
-            : Color.black.opacity(snapshot.backgroundOpacity * 0.5)
-    }
-
-    private var accentColor: Color? {
-        snapshot.accentColor?.swiftUIColor
-    }
-
-    private var textColor: Color? {
-        snapshot.textColor?.swiftUIColor
-    }
-
-    private var barShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
+    private var barShape: UnevenRoundedRectangle {
+        WorkspaceBarView.barShape(
+            joinedAt: hiddenBarJoinEdge,
+            radius: zones != nil || snapshot.backgroundStyle == .solidBlack ? 0 : WorkspaceBarGeometry.cornerRadius
+        )
     }
 
     var body: some View {
-        HStack(spacing: workspaceSpacing) {
-            ForEach(slice.items(in: snapshot), id: \.id) { item in
-                WorkspaceItemView(
-                    item: item,
-                    iconSize: iconSize,
-                    itemHeight: itemHeight,
-                    windowSpacing: windowSpacing,
-                    cornerRadius: cornerRadius,
-                    animationsEnabled: animationsEnabled,
-                    showLabels: snapshot.showLabels,
-                    showItemBackgrounds: snapshot.showItemBackgrounds,
-                    showAccentHighlights: snapshot.showAccentHighlights,
-                    inactiveIconOpacity: snapshot.inactiveIconOpacity,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWorkspace: { onFocusWorkspace(item) },
-                    onFocusWindow: onFocusWindow
-                )
-            }
-
-            ForEach(slice.scratchpads(in: snapshot)) { scratchpad in
-                ScratchpadPillView(
-                    item: scratchpad,
-                    iconSize: iconSize,
-                    itemHeight: itemHeight,
-                    animationsEnabled: animationsEnabled,
-                    showItemBackgrounds: snapshot.showItemBackgrounds,
-                    showAccentHighlights: snapshot.showAccentHighlights,
-                    inactiveIconOpacity: snapshot.inactiveIconOpacity,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onActivateScratchpad: onActivateScratchpad
-                )
-            }
-
-            if showsSystemStatsButton {
-                SystemStatsButtonView(
-                    itemHeight: itemHeight,
-                    showItemBackgrounds: snapshot.showItemBackgrounds,
-                    showAccentHighlights: snapshot.showAccentHighlights,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onToggle: onToggleSystemStats,
-                    onAnchorChange: onSystemStatsAnchorChange
-                )
-            }
-        }
-        .padding(.horizontal, 4)
-        .frame(maxWidth: snapshot.backgroundStyle == .solidBlack ? .infinity : nil, alignment: .leading)
-        .frame(height: itemHeight + 4)
-        .background {
-            if snapshot.backgroundStyle == .solidBlack {
-                Rectangle().fill(Color.black)
-            } else if snapshot.backgroundStyle == .material {
-                if accessibilityReduceTransparency {
-                    barShape.fill(Color(NSColor.windowBackgroundColor).opacity(0.96))
-                } else {
-                    barShape
-                        .fill(backgroundColor)
-                        .background(.ultraThinMaterial, in: barShape)
-                }
-
-                barShape.strokeBorder(
-                    colorSchemeContrast == .increased
-                        ? Color.primary.opacity(0.45)
-                        : Color.secondary.opacity(0.18),
-                    lineWidth: colorSchemeContrast == .increased ? 1 : 0.5
-                )
-            }
-        }
-        .environment(\.layoutDirection, .leftToRight)
-    }
-}
-
-@MainActor
-private struct WorkspaceItemView: View {
-    let item: WorkspaceBarItem
-    let iconSize: CGFloat
-    let itemHeight: CGFloat
-    let windowSpacing: CGFloat
-    let cornerRadius: CGFloat
-    let animationsEnabled: Bool
-    let showLabels: Bool
-    let showItemBackgrounds: Bool
-    let showAccentHighlights: Bool
-    let inactiveIconOpacity: Double?
-    let accentColor: Color?
-    let textColor: Color?
-    let onFocusWorkspace: () -> Void
-    let onFocusWindow: (WindowHandle) -> Void
-
-    @State private var isHovered = false
-    @Environment(\.workspaceBarInteraction) private var interaction
-    @Environment(WorkspaceBarDragPresentation.self) private var drag: WorkspaceBarDragPresentation?
-
-    private var isDropTarget: Bool {
-        drag?.highlights.contains(.workspace(item.id)) == true
+        let thickness = WorkspaceBarView.contentThickness(forBarHeight: snapshot.barHeight)
+        widgets
+            .frame(
+                width: snapshot.orientation.isVertical ? thickness : nil,
+                height: snapshot.orientation.isVertical ? nil : thickness
+            )
+            .background { background }
+            .animation(
+                animationsEnabled && hiddenBarJoinEdge == nil ? .easeOut(duration: 0.12) : nil,
+                value: hiddenBarJoinEdge
+            )
+            .environment(\.layoutDirection, .leftToRight)
     }
 
-    private var dropGapIndex: Int? {
-        drag?.highlights.lazy.compactMap { highlight -> Int? in
-            guard case let .gap(workspaceId, index) = highlight, workspaceId == item.id else { return nil }
-            return index
-        }.first
+    @ViewBuilder
+    private var widgets: some View {
+        if let zones {
+            WorkspaceBarZoneLayout(zones: zones, vertical: snapshot.orientation.isVertical) {
+                slots
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            snapshot.orientation.stack(spacing: 8) {
+                slots
+            }
+            .padding(snapshot.orientation.isVertical ? .vertical : .horizontal, 4)
+            .frame(maxWidth: snapshot.backgroundStyle == .solidBlack ? .infinity : nil, alignment: .leading)
+        }
     }
 
-    private func reflowOffset(forIconAt index: Int) -> CGFloat {
-        guard let gap = dropGapIndex else { return 0 }
-        let halfGap = min(8, iconSize * 0.4) / 2
-        return index < gap ? -halfGap : halfGap
+    private var slots: some View {
+        ForEach(ShellLane.allCases, id: \.self) { lane in
+            ForEach(slice.shellWidgets(in: snapshot, lane: lane)) { widget in
+                ShellWidgetSlot(widget: widget, view: shellSurface?(widget.id), cuttable: zones != nil)
+                    .layoutValue(key: WorkspaceBarZoneLayout.Lane.self, value: lane)
+                    .layoutValue(key: WorkspaceBarZoneLayout.Priority.self, value: widget.priority)
+                    .layoutValue(key: WorkspaceBarZoneLayout.Stops.self, value: widget.stops)
+            }
+        }
     }
 
-    var body: some View {
-        HStack(spacing: windowSpacing) {
-            if showLabels {
-                WorkspaceLabelButton(
-                    item: item,
-                    showAccentHighlights: showAccentHighlights,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWorkspace: onFocusWorkspace
-                )
-
-                if !item.windows.isEmpty {
-                    Divider()
-                        .frame(height: iconSize)
-                        .padding(.horizontal, 2)
-                        .accessibilityHidden(true)
-                }
-            } else if item.windows.isEmpty {
-                WorkspaceLabelButton(
-                    item: item,
-                    showAccentHighlights: showAccentHighlights,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWorkspace: onFocusWorkspace
-                )
+    @ViewBuilder
+    private var background: some View {
+        let style = snapshot.backgroundStyle
+        let outline = style.outline(contrast: colorSchemeContrast, colorScheme: colorScheme)
+        if style != .transparent {
+            WorkspaceBarSurfaceFill(
+                shape: barShape,
+                backgroundStyle: style,
+                backgroundOpacity: snapshot.backgroundOpacity
+            )
+            if style != .solidBlack, snapshot.barShader != nil, let view = shaderBackground?() {
+                WorkspaceBarShaderBackground(view: view)
+                    .id(ObjectIdentifier(view))
+                    .clipShape(barShape)
+                    .opacity(snapshot.backgroundOpacity)
             }
-
-            ForEach(Array(item.tiledWindows.enumerated()), id: \.element.id) { index, window in
-                WindowIconView(
-                    window: window,
-                    workspaceId: item.id,
-                    iconSize: iconSize,
-                    isFocused: window.isFocused,
-                    isInFocusedWorkspace: item.isFocused,
-                    context: .tiled,
-                    animationsEnabled: animationsEnabled,
-                    showAccentHighlights: showAccentHighlights,
-                    inactiveIconOpacity: inactiveIconOpacity,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWindow: onFocusWindow
-                )
-                .offset(x: reflowOffset(forIconAt: index))
-                .animation(animationsEnabled ? .spring(duration: 0.2) : nil, value: dropGapIndex)
-                .workspaceBarHitRegion(.window(item.id, window.id))
+            if let outline, zones == nil || style != .material {
+                barShape.strokeBorder(outline.color, lineWidth: outline.width)
             }
-
-            if !item.tiledWindows.isEmpty && !item.floatingWindows.isEmpty {
-                Divider()
-                    .frame(height: iconSize)
-                    .padding(.horizontal, 2)
-                    .accessibilityHidden(true)
-            }
-
-            if !item.floatingWindows.isEmpty {
-                FloatingWindowsGroupView(
-                    windows: item.floatingWindows,
-                    workspaceId: item.id,
-                    iconSize: iconSize,
-                    itemHeight: itemHeight,
-                    isInFocusedWorkspace: item.isFocused,
-                    animationsEnabled: animationsEnabled,
-                    showItemBackgrounds: showItemBackgrounds,
-                    showAccentHighlights: showAccentHighlights,
-                    inactiveIconOpacity: inactiveIconOpacity,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWindow: onFocusWindow
-                )
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
-        .frame(height: itemHeight)
-        .contentShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .workspaceBarHitRegion(.workspace(item.id))
-        .onTapGesture(perform: onFocusWorkspace)
-        .background {
-            ZStack {
-                if showItemBackgrounds, item.isFocused || isHovered {
-                    RoundedRectangle(cornerRadius: cornerRadius).fill(.regularMaterial)
-                }
-                if (showAccentHighlights && item.isFocused) || isDropTarget {
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(accentColor ?? .accentColor, lineWidth: isDropTarget ? 1.5 : 1)
-                }
-            }
-        }
-        .onHover { hovering in
-            isHovered = hovering
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(.showMenu) {
-            interaction?.onShowMenu(.workspace(item.id))
         }
     }
 }
 
 @MainActor
-private struct WorkspaceLabelButton: View {
-    let item: WorkspaceBarItem
-    let showAccentHighlights: Bool
-    let accentColor: Color?
-    let textColor: Color?
-    let onFocusWorkspace: () -> Void
+private struct WorkspaceBarShaderBackground: NSViewRepresentable {
+    let view: NSView
 
-    private var resolvedAccentColor: Color {
-        accentColor ?? .accentColor
+    func makeNSView(context _: Context) -> NSView {
+        view
     }
 
-    private var resolvedLabelColor: Color {
-        if let textColor {
-            return textColor
-        }
-        return item.isFocused && showAccentHighlights ? resolvedAccentColor : .secondary
-    }
-
-    var body: some View {
-        Button(action: onFocusWorkspace) {
-            Text(item.name)
-                .font(.system(.caption, design: .monospaced).weight(.medium))
-                .foregroundColor(resolvedLabelColor)
-                .lineLimit(1)
-                .frame(minWidth: 16)
-                .fixedSize(horizontal: true, vertical: false)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .workspaceBarLabelRegion(item.id)
-        .accessibilityLabel("Workspace \(item.name)")
-        .accessibilityValue(item.isFocused ? String(localized: "Focused") : "")
-        .help("Focus workspace \(item.name)")
-    }
-}
-
-@MainActor
-private struct FloatingWindowsGroupView: View {
-    let windows: [WorkspaceBarWindowItem]
-    let workspaceId: WorkspaceDescriptor.ID
-    let iconSize: CGFloat
-    let itemHeight: CGFloat
-    let isInFocusedWorkspace: Bool
-    let animationsEnabled: Bool
-    let showItemBackgrounds: Bool
-    let showAccentHighlights: Bool
-    let inactiveIconOpacity: Double?
-    let accentColor: Color?
-    let textColor: Color?
-    let onFocusWindow: (WindowHandle) -> Void
-
-    private var resolvedSecondaryTextColor: Color {
-        textColor ?? .secondary
-    }
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "rectangle.on.rectangle")
-                .font(.system(size: max(10, iconSize * 0.58), weight: .medium))
-                .foregroundStyle(resolvedSecondaryTextColor)
-                .accessibilityHidden(true)
-
-            ForEach(windows, id: \.id) { window in
-                WindowIconView(
-                    window: window,
-                    workspaceId: workspaceId,
-                    iconSize: iconSize,
-                    isFocused: window.isFocused,
-                    isInFocusedWorkspace: isInFocusedWorkspace,
-                    context: .floating,
-                    animationsEnabled: animationsEnabled,
-                    showAccentHighlights: showAccentHighlights,
-                    inactiveIconOpacity: inactiveIconOpacity,
-                    accentColor: accentColor,
-                    textColor: textColor,
-                    onFocusWindow: onFocusWindow
-                )
-                .workspaceBarHitRegion(.window(workspaceId, window.id))
-            }
-        }
-        .padding(.horizontal, 5)
-        .frame(height: max(16, itemHeight - 2))
-        .background {
-            if showItemBackgrounds {
-                Capsule(style: .continuous)
-                    .fill(.thinMaterial)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.secondary.opacity(0.24), lineWidth: 0.75)
-                    }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Floating windows")
-    }
+    func updateNSView(_: NSView, context _: Context) {}
 }

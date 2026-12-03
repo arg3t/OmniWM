@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Foundation
@@ -33,7 +33,7 @@ extension LayoutRefreshController {
         scope: RescanScope,
         trackedEntries: [WindowState]
     ) -> Set<WindowToken> {
-        guard case let .targeted(_, _, nativeSpaceWindowIdsByPID) = scope,
+        guard case let .targeted(_, _, nativeSpaceWindowIdsByPID, _) = scope,
               let workspaceManager = controller?.workspaceManager
         else { return [] }
         return Set(
@@ -98,6 +98,7 @@ extension LayoutRefreshController {
         for entry in entries
             where eligibleKeys.contains(entry.token)
             && controller.workspaceManager.hiddenState(for: entry.token) != nil
+            && !entry.observedState.isNativeWithdrawn
             && windowServerInfoByWindowId[entry.windowId]?.pid == entry.pid
         {
             seenKeys.insert(entry.token)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -59,14 +59,20 @@ extension WorkspaceManager {
         return false
     }
 
-    func withNiriViewportState(
+    @discardableResult
+    func withNiriViewportState<Result>(
         for workspaceId: WorkspaceDescriptor.ID,
-        _ mutate: (inout ViewportState) -> Void
-    ) {
+        committingIf shouldCommit: (Result) -> Bool = { _ in true },
+        _ mutate: (inout ViewportState) -> Result
+    ) -> Result {
         var state = niriViewportState(for: workspaceId)
-        withEngineMutationScope(in: workspaceId, label: "viewport_mutation") {
-            mutate(&state)
+        return withEngineMutationScope(in: workspaceId, label: "viewport_mutation") {
+            let result = mutate(&state)
+            if shouldCommit(result) {
+                self.normalizeNiriRefreshRate(&state, for: workspaceId)
+                self.applyViewportInBatch(state, for: workspaceId)
+            }
+            return result
         }
-        updateNiriViewportState(state, for: workspaceId)
     }
 }

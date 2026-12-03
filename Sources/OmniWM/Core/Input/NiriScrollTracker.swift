@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
-/// Swift port of Niri's `input/scroll_tracker.rs` for wheel/touchpad bind ticks.
 struct NiriScrollTracker {
     let tick: CGFloat
     var last: CGFloat = 0.0

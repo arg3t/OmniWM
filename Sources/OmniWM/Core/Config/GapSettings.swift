@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
@@ -89,6 +89,10 @@ final class GapSettings {
             outerGapBottom: CGFloat(override?.outerGapBottom ?? outerGapBottom),
             fullscreenUsesOuterGaps: override?.fullscreenUsesOuterGaps ?? fullscreenUsesOuterGaps
         )
+    }
+
+    func resolvedFullscreenUsesOuterGaps(for monitor: Monitor) -> Bool {
+        settings(for: monitor)?.fullscreenUsesOuterGaps ?? fullscreenUsesOuterGaps
     }
 
     func resolvedInnerGap(_ override: Double?) -> CGFloat {

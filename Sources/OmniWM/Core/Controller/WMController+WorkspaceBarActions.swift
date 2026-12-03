@@ -1,10 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 import OmniWMIPC
 
 extension WMController {
+    func renameActiveWorkspace() -> ExternalCommandResult {
+        guard let workspace = activeWorkspace(),
+              let configuration = settings.workspaces.configurations.first(where: { $0.name == workspace.name })
+        else { return .notFound }
+        if let monitorId = workspaceManager.monitorId(for: workspace.id),
+           workspaceBarManager.beginRename(workspaceId: workspace.id, monitorId: monitorId)
+        {
+            return .executed
+        }
+        guard let name = WorkspaceRenamePrompt.requestName(
+            currentName: configuration.displayName, rawName: workspace.name
+        ) else {
+            return .noChange
+        }
+        return setWorkspaceDisplayName(
+            name.trimmingCharacters(in: .whitespacesAndNewlines),
+            forWorkspaceNamed: workspace.name
+        )
+    }
+
     func setWorkspaceDisplayName(
         _ displayName: String,
         forWorkspaceNamed rawWorkspaceID: String
@@ -89,7 +109,9 @@ extension WMController {
             monitorId: monitorId,
             isFloating: entry.mode == .floating,
             canMove: canMove,
-            canSummon: canMove && anchor != nil && anchor != token
+            canSummon: canMove && entry.mode == .tiling && anchor != nil && anchor != token,
+            canMark: entry.layoutReason == .standard,
+            hasMarks: !windowMarkRegistry.names(for: token).isEmpty
         )
     }
 
@@ -99,7 +121,10 @@ extension WMController {
             focusWorkspaceFromBar(id: workspaceId)
         case let .moveFocusedWindow(workspaceId):
             workspaceNavigationHandler.moveFocusedWindowFromBar(toWorkspaceId: workspaceId)
-        case .renameWorkspace:
+        case .renameWorkspace,
+             .editShellWidget,
+             .openBarWidgetSettings,
+             .openNetworkPermissions:
             return
         case let .setLayout(workspaceId, layout):
             guard let name = workspaceManager.descriptor(for: workspaceId)?.name else { return }
@@ -112,16 +137,17 @@ extension WMController {
             guard let workspaceId = workspaceManager.activeWorkspaceOrFirst(on: monitorId)?.id else { return }
             workspaceNavigationHandler.moveWindowsFromBar(tokens, toWorkspaceId: workspaceId)
         case let .toggleFloating(token):
-            toggleWindowFloating(token, preferredMonitor: monitorOfWindow(token))
+            toggleWindowFloating(
+                token,
+                preferredMonitor: monitorOfWindow(token),
+                arrivesQuietly: token != focusedManagedTokenForCommand()
+            )
         case let .summonRight(token):
             summonWindowRightFromBar(token, barMonitorId: barMonitorId)
+        case let .windowMark(token, action):
+            _ = commandHandler.performWindowMarkAction(action, for: token)
         case let .assignToScratchpad(token, index):
-            assignWindowToScratchpad(
-                token,
-                to: index,
-                preferredMonitor: monitorOfWindow(token),
-                focusOrigin: .pointerSelection
-            )
+            assignWindowToScratchpadFromBar(token, to: index)
         case let .createAppRule(token):
             AppRulesWindowController.shared.show(
                 settings: settings,
@@ -137,7 +163,7 @@ extension WMController {
             guard let handle = workspaceManager.handle(for: token) else { return }
             windowActionHandler.revealScratchpadWindowFromBar(handle: handle, index: index, monitorId: barMonitorId)
         case let .unassignScratchpadWindows(tokens):
-            unassignScratchpadWindows(tokens, on: barMonitorId)
+            unassignScratchpadWindowsFromBar(tokens, barMonitorId: barMonitorId)
         }
     }
 
@@ -178,5 +204,27 @@ extension WMController {
             anchorWorkspaceId: workspaceId,
             focusOrigin: .pointerSelection
         )
+    }
+
+    private func assignWindowToScratchpadFromBar(_ token: WindowToken, to index: ScratchpadIndex) {
+        assignWindowToScratchpad(
+            token,
+            to: index,
+            preferredMonitor: monitorOfWindow(token),
+            focusOrigin: .pointerSelection,
+            arrivesQuietly: token != focusedManagedTokenForCommand()
+        )
+    }
+
+    private func unassignScratchpadWindowsFromBar(_ tokens: [WindowToken], barMonitorId: Monitor.ID) {
+        let focusedToken = focusedManagedTokenForCommand()
+        let focused = tokens.filter { $0 == focusedToken }
+        let background = tokens.filter { $0 != focusedToken }
+        if !focused.isEmpty {
+            unassignScratchpadWindows(focused, on: barMonitorId, arrivesQuietly: false)
+        }
+        if !background.isEmpty {
+            unassignScratchpadWindows(background, on: barMonitorId, arrivesQuietly: true)
+        }
     }
 }

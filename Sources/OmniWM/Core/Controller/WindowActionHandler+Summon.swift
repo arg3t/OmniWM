@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -35,6 +35,7 @@ extension WindowActionHandler {
               anchorEntry.workspaceId == anchorWorkspaceId,
               !controller.workspaceManager.isWindowSuppressedByMacOS(anchorEntry.token),
               let targetEntry = controller.workspaceManager.entry(for: handle),
+              targetEntry.mode == .tiling,
               !controller.workspaceManager.isWindowSuppressedByMacOS(targetEntry.token)
         else {
             return false
@@ -91,13 +92,12 @@ extension WindowActionHandler {
             return false
         }
 
-        let insertIndex = focusedColumnIndex + 1
         let sourceLayoutType = layoutType(for: sourceWorkspaceId)
 
         if sourceWorkspaceId == targetWorkspaceId {
             guard controller.niriLayoutHandler.insertWindowInNewColumn(
                 handle: handle,
-                insertIndex: insertIndex,
+                insertIndex: focusedColumnIndex + 1,
                 in: targetWorkspaceId
             ) else {
                 return false
@@ -106,33 +106,26 @@ extension WindowActionHandler {
             return true
         }
 
-        guard controller.workspaceNavigationHandler.moveWindow(
-            handle: handle,
-            toWorkspaceId: targetWorkspaceId
-        ).didMutate else {
+        guard let focusedSlot = engine.projectedSlot(
+                  of: focusedColumn, in: targetWorkspaceId,
+                  membership: engine.projectionMembership(in: targetWorkspaceId)
+              ),
+              controller.workspaceNavigationHandler.moveWindow(
+                  handle: handle,
+                  toWorkspaceId: targetWorkspaceId,
+                  placement: .position(focusedSlot.index + 1)
+              ).didMutate
+        else {
             return false
         }
 
-        if sourceLayoutType == .dwindle {
-            commitSummonedWindowFocus(
-                token,
-                in: targetWorkspaceId,
-                origin: focusOrigin,
-                rememberedFocusToken: focusedToken,
-                scrollsNiri: true
-            )
-            return true
-        }
-
-        guard controller.niriLayoutHandler.insertWindowInNewColumn(
-            handle: handle,
-            insertIndex: insertIndex,
+        commitSummonedWindowFocus(
+            token,
             in: targetWorkspaceId,
-            sizingPolicy: .inheritSource
-        ) else {
-            return false
-        }
-        commitSummonedWindowFocus(token, in: targetWorkspaceId, origin: focusOrigin, scrollsNiri: true)
+            origin: focusOrigin,
+            rememberedFocusToken: sourceLayoutType == .dwindle ? focusedToken : nil,
+            scrollsNiri: true
+        )
         return true
     }
 
@@ -180,7 +173,11 @@ extension WindowActionHandler {
             return false
         }
 
-        commitSummonedWindowFocus(token, in: targetWorkspaceId, origin: focusOrigin)
+        commitCrossWorkspaceDwindleSummonFocus(
+            token,
+            in: targetWorkspaceId,
+            origin: focusOrigin
+        )
         return true
     }
 
@@ -238,6 +235,43 @@ extension WindowActionHandler {
         if startNiriScrollAnimation {
             controller.layoutRefreshController.startScrollAnimation(for: workspaceId)
         }
+    }
+
+    private func commitCrossWorkspaceDwindleSummonFocus(
+        _ token: WindowToken,
+        in workspaceId: WorkspaceDescriptor.ID,
+        origin focusOrigin: ManagedFocusOrigin
+    ) {
+        guard let controller else { return }
+
+        _ = controller.workspaceManager.applySessionPatch(
+            .init(
+                workspaceId: workspaceId,
+                viewportState: nil,
+                rememberedFocusToken: token,
+                plannedSeq: controller.workspaceManager.worldSeq
+            )
+        )
+
+        let newestFocusIntentId = controller.intentLedger.newestFocusIntentId()
+        controller.layoutRefreshController.requestLayoutCommandRelayout(
+            affectedWorkspaceIds: [workspaceId],
+            postLayout: { [weak controller] in
+                guard let controller,
+                      controller.intentLedger.newestFocusIntentId() == newestFocusIntentId
+                else {
+                    return
+                }
+                _ = controller.dwindleLayoutHandler.activateWindow(
+                    token,
+                    in: workspaceId,
+                    layoutRefresh: false,
+                    focusAfterLayout: false
+                )
+                controller.focusWindow(token, origin: focusOrigin)
+            },
+            postLayoutDomains: .layoutCommit
+        )
     }
 
     private func layoutType(for workspaceId: WorkspaceDescriptor.ID) -> LayoutType {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -30,7 +30,16 @@ final class QuakeTerminalGlassView: NSView {
     ) {
         glassEffectView.style = style
         glassEffectView.tintColor = backgroundColor.withAlphaComponent(backgroundOpacity)
-        glassEffectView.cornerRadius = 0
+        let cornerRadiusKey = "_cornerRadius"
+        glassEffectView.cornerRadius = if let window,
+                                          window.responds(to: Selector(cornerRadiusKey)),
+                                          let radius = window.value(forKey: cornerRadiusKey) as? CGFloat,
+                                          radius.isFinite, radius >= 0
+        {
+            radius
+        } else {
+            0
+        }
         updateKeyStatus(isKeyWindow, backgroundColor: backgroundColor)
     }
 

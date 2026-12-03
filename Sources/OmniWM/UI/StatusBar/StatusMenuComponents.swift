@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
 
 struct MenuHeader: View {
     private var appVersion: String {
-        Bundle.main.appVersion ?? "0.3.1"
+        Bundle.main.appDisplayVersion ?? "0.3.1"
     }
 
     var body: some View {
@@ -87,6 +87,7 @@ struct MenuActionRow: View {
     var isDestructive = false
     var dismissesMenu = true
     var isExpanded: Bool?
+    var iconTint: Color?
     let action: @MainActor () -> Void
 
     @Environment(MotionPolicy.self) private var motionPolicy
@@ -183,7 +184,7 @@ struct MenuActionRow: View {
 
     private var iconColor: Color {
         if isDestructive, isHighlighted { return Color(nsColor: .systemRed) }
-        return isHighlighted ? .white : Color(nsColor: .secondaryLabelColor)
+        return isHighlighted ? .white : iconTint ?? Color(nsColor: .secondaryLabelColor)
     }
 
     private var labelColor: Color {

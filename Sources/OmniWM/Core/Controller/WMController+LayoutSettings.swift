@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -17,9 +17,22 @@ extension WMController {
         layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
     }
 
+    func isNiriStrip(_ workspaceId: WorkspaceDescriptor.ID) -> Bool {
+        workspaceManager.activeLayoutKind(for: workspaceId) == .niri
+    }
+
+    func isLandscapeNiriStrip(_ workspaceId: WorkspaceDescriptor.ID) -> Bool {
+        isNiriStrip(workspaceId) && isOnLandscapeDisplay(workspaceId)
+    }
+
+    func isOnLandscapeDisplay(_ workspaceId: WorkspaceDescriptor.ID) -> Bool {
+        guard let monitor = workspaceManager.monitor(for: workspaceId) else { return false }
+        return settings.monitors.effectiveOrientation(for: monitor) == .horizontal
+    }
+
     func updateMonitorNiriSettings() {
         guard niriEngine != nil else { return }
-        niriLayoutHandler.refreshResolvedMonitorSettings()
+        niriLayoutHandler.refreshResolvedMonitorSettings(rebalanceChangedSpans: true)
         layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
     }
 
@@ -30,6 +43,7 @@ extension WMController {
     }
 
     func updateMonitorGapSettings() {
+        workspaceManager.invalidateNiriCachedPrimarySpans()
         workspaceManager.invalidateAllLayouts()
         layoutRefreshController.requestRelayout(reason: .monitorSettingsChanged)
         publishDisplayChanged()
@@ -44,16 +58,15 @@ extension WMController {
 
     func updateWorkspaceConfig() {
         workspaceManager.applySettings()
+        refreshStatusBar()
         syncMonitorsToNiriEngine()
         layoutRefreshController.requestRelayout(reason: .workspaceConfigChanged)
     }
 
-    func rebuildAppRulesCache() {
-        windowRuleEngine.rebuild(rules: settings.appRules)
-    }
-
     func updateAppRules() {
-        rebuildAppRulesCache()
+        configScript?.refreshRuleConflicts()
+        windowRuleEngine.rebuild(rules: settings.effectiveAppRules)
+        reloadRuleShortcutYields()
         layoutRefreshController.requestFullRescan(reason: .appRulesChanged)
     }
 
@@ -77,8 +90,11 @@ extension WMController {
         centerFocusedColumn: CenterFocusedColumn? = nil,
         alwaysCenterSingleColumn: Bool? = nil,
         singleWindowFit: SingleWindowFit? = nil,
+        edgeOverscroll: NiriEdgeOverscroll? = nil,
         containerPrimarySpanPresets: [Double]? = nil,
-        defaultContainerPrimarySpan: Double?? = nil
+        defaultContainerPrimarySpan: Double?? = nil,
+        shrinkToFit: Bool? = nil,
+        edgePeekShare: CGFloat?? = nil
     ) {
         niriLayoutHandler.updateNiriConfig(
             visibleContainerCount: visibleContainerCount,
@@ -86,13 +102,30 @@ extension WMController {
             centerFocusedColumn: centerFocusedColumn,
             alwaysCenterSingleColumn: alwaysCenterSingleColumn,
             singleWindowFit: singleWindowFit,
+            edgeOverscroll: edgeOverscroll,
             containerPrimarySpanPresets: containerPrimarySpanPresets,
-            defaultContainerPrimarySpan: defaultContainerPrimarySpan
+            defaultContainerPrimarySpan: defaultContainerPrimarySpan,
+            shrinkToFit: shrinkToFit,
+            edgePeekShare: edgePeekShare
         )
     }
 
-    func balanceNiriSizesAllWorkspaces() {
-        niriLayoutHandler.balanceSizesAllWorkspaces()
+    func setVisibleContainerCount(_ count: Int) -> Bool {
+        let niri = settings.niri
+        if count == 0 {
+            guard niri.fitToVisibleContainerCount else { return false }
+            niri.fitToVisibleContainerCount = false
+        } else {
+            guard !niri.fitToVisibleContainerCount || niri.visibleContainerCount != count else { return false }
+            niri.visibleContainerCount = count
+            niri.fitToVisibleContainerCount = true
+        }
+        applyNiriVisibleContainerSettings()
+        return true
+    }
+
+    func rebalanceNiriSizesForVisibleContainerCountChange(on monitorId: Monitor.ID? = nil) {
+        niriLayoutHandler.balanceSizesAllWorkspaces(on: monitorId, onlyAutomaticSpans: true)
     }
 
     func enableDwindleLayout() {

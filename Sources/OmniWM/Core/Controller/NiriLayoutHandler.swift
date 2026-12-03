@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -21,7 +21,6 @@ struct StructuralMutation: Equatable {
     let sourceWorkspaceId: WorkspaceDescriptor.ID
     let destinationWorkspaceId: WorkspaceDescriptor.ID
     let selectedHandle: WindowHandle
-    let movedTokens: [WindowToken]
     let scrollWorkspaceId: WorkspaceDescriptor.ID?
 
     var affectedWorkspaceIds: Set<WorkspaceDescriptor.ID> {
@@ -49,6 +48,10 @@ enum StructuralMutationOutcome: Equatable {
 
 @MainActor final class NiriLayoutHandler {
     weak var controller: WMController?
+    var layoutStepClock: @MainActor () -> TimeInterval = { CACurrentMediaTime() }
+    var overflowReports: [WindowToken: TimeInterval] = [:]
+    var isOverflowCheckScheduled = false
+    var unshownOverflowMessage: UnshownOverflowMessage?
 
     struct NiriLayoutPass {
         let motion: MotionSnapshot
@@ -101,18 +104,25 @@ enum StructuralMutationOutcome: Equatable {
     }
 
     struct NiriStructuralMutation {
-        let movedTokens: [WindowToken]
         let operation: LayoutOperation
+        var stackSwap: (oldFrames: [WindowToken: CGRect], yContainmentFrame: CGRect?)?
     }
 
-    enum ColumnMoveTarget {
-        case direction(Direction)
-        case first
-        case last
-        case index(Int)
+    enum WindowTarget {
+        case focused
+        case window(WindowHandle)
     }
 
     var scrollAnimationByDisplay: [CGDirectDisplayID: WorkspaceDescriptor.ID] = [:]
+    var laidOutExclusions: [WorkspaceDescriptor.ID: Set<WindowToken>] = [:]
+    var stackFramesBeforeExclusion: [WorkspaceDescriptor.ID: [WindowToken: CGRect]] = [:]
+    var viewsBeforeExclusion: [WorkspaceDescriptor.ID: [NodeId: ExcludedColumnView]] = [:]
+
+    struct ExcludedColumnView {
+        let before: CGFloat
+        let columnIds: [NodeId]
+        let widths: [ProportionalSize]
+    }
 
     init(controller: WMController?) {
         self.controller = controller
@@ -124,8 +134,7 @@ enum StructuralMutationOutcome: Equatable {
     ) {
         controller?.layoutRefreshController.requestLayoutCommandRelayout(
             affectedWorkspaceIds: [workspaceId],
-            postLayout: postLayout,
-            postLayoutDomains: .layoutCommit
+            postLayout: postLayout
         )
     }
 
@@ -155,10 +164,46 @@ enum StructuralMutationOutcome: Equatable {
             controller.focusWindow(
                 selectedWindow.token,
                 raisesWindow: raisesWindow,
-                defersRetryRaise: defersRetryRaise
+                defersRetryRaise: defersRetryRaise,
+                requiresWorkerRaise: !raisesWindow && defersRetryRaise
+                    && hasFullscreenOverlap(with: selectedWindow, in: workspaceId)
             )
         }
         requestLayoutCommandRelayout(in: workspaceId)
+    }
+
+    private func hasFullscreenOverlap(
+        with selectedWindow: NiriWindow,
+        in workspaceId: WorkspaceDescriptor.ID
+    ) -> Bool {
+        guard let controller,
+              let windows = controller.niriEngine?.root(for: workspaceId)?.allWindows,
+              selectedWindow.isFullscreen || windows.contains(where: \.isFullscreen),
+              let monitor = controller.workspaceManager.monitor(for: workspaceId),
+              let selectedFrame = selectedWindow.renderedFrame,
+              let selectedEntry = controller.workspaceManager.entry(for: selectedWindow.token),
+              selectedEntry.layoutReason == .standard,
+              selectedEntry.hiddenState == nil || selectedEntry.hiddenState?.offscreenSide != nil
+        else { return false }
+        let viewport = controller.niriWorkingFrame(for: monitor)
+        let visibleSelectedFrame = selectedFrame.intersection(viewport)
+        let enteringViewport = selectedEntry.hiddenState != nil || visibleSelectedFrame.isEmpty
+        let overlapArea = enteringViewport ? viewport : visibleSelectedFrame
+
+        return windows.contains { window in
+            guard window !== selectedWindow,
+                  window.isFullscreen || (selectedWindow.isFullscreen && !enteringViewport),
+                  let entry = controller.workspaceManager.entry(for: window.token),
+                  entry.workspaceId == workspaceId,
+                  entry.mode == .tiling,
+                  entry.layoutReason == .standard,
+                  entry.hiddenState == nil,
+                  !controller.workspaceManager.isWindowSuppressedByMacOS(entry),
+                  let frame = window.renderedFrame
+            else { return false }
+            let overlap = frame.intersection(overlapArea)
+            return !overlap.isEmpty
+        }
     }
 
     func activatePointerHoveredWindow(
@@ -207,6 +252,7 @@ struct NodeActivationOptions {
     var axFocus: Bool = true
     var focusOrigin: ManagedFocusOrigin = .keyboardOrProgrammatic
     var startAnimation: Bool = true
+    var clickFocusWithoutScrolling: Bool = false
 }
 
 @MainActor struct NiriOperationContext {
@@ -230,15 +276,46 @@ struct NodeActivationOptions {
     func preparePredictedAnimation(
         state: ViewportState,
         oldFrames: [WindowToken: CGRect],
-        yContainmentFrame: CGRect? = nil
+        yContainmentFrame: CGRect? = nil,
+        edgeTuck: NiriEdgeTuck = .settledOnly
     ) {
+        let animationTime = (engine.animationClock?.now() ?? CACurrentMediaTime()) + 2.0
+        _ = engine.triggerMoveAnimations(
+            in: wsId,
+            oldFrames: oldFrames,
+            newFrames: predictedFrames(state: state, at: animationTime, edgeTuck: edgeTuck),
+            motion: motion,
+            yContainmentFrame: yContainmentFrame
+        )
+    }
+
+    func tuckForStackSwap(before: ViewportState, after: ViewportState) -> NiriEdgeTuck {
+        guard before.activeColumnIndex == after.activeColumnIndex,
+              before.viewOffset == after.viewOffset,
+              !after.hasPendingOffsetAnimation,
+              !controller.workspaceManager.animationDriver.hasMotion(in: wsId),
+              !engine.hasAnyColumnAnimationsRunning(in: wsId)
+        else { return .settledOnly }
+        return .windowAnimations(engine.windowAnimationAxes(in: wsId))
+    }
+
+    func predictedFrames(
+        state: ViewportState, at animationTime: TimeInterval, edgeTuck: NiriEdgeTuck = .settledOnly
+    ) -> [WindowToken: CGRect] {
         let scale = NSScreen.screens.first(where: { $0.displayId == monitor.displayId })?
             .backingScaleFactor ?? 2.0
         let layoutFrames = controller.layoutFrames(for: monitor, scale: scale)
         let workingArea = WorkingAreaContext(
             workingFrame: workingFrame,
+            singleWindowFrame: layoutFrames.workingFrame,
             borderSafeFillFrame: layoutFrames.borderSafeFillFrame,
-            fullscreenLayoutFrame: layoutFrames.fullscreenLayoutFrame,
+            fullscreenLayoutFrame: controller.niriFullscreenLayoutFrame(
+                layoutFrames.fullscreenLayoutFrame,
+                workingFrame: layoutFrames.workingFrame,
+                roomGapLimits: layoutFrames.roomGapLimits,
+                monitor: monitor,
+                gap: gaps
+            ),
             viewFrame: monitor.frame,
             scale: scale
         )
@@ -246,21 +323,29 @@ struct NodeActivationOptions {
             horizontal: gaps,
             vertical: gaps
         )
-        let animationTime = (engine.animationClock?.now() ?? CACurrentMediaTime()) + 2.0
-        let newFrames = engine.calculateCombinedLayoutUsingPools(
+        return engine.calculateCombinedLayoutUsingPools(
             in: wsId,
             monitor: monitor,
             gaps: layoutGaps,
             state: state,
             workingArea: workingArea,
-            animationTime: animationTime
+            animationTime: animationTime,
+            edgeTuck: edgeTuck
         ).frames
-        _ = engine.triggerMoveAnimations(
+    }
+
+    func settledFrames(state: ViewportState) -> [WindowToken: CGRect] {
+        predictedFrames(state: state, at: .infinity)
+    }
+
+    func preparePredictedSizeAnimation(state: ViewportState, oldFrames: [WindowToken: CGRect]) {
+        let now = engine.animationClock?.now() ?? CACurrentMediaTime()
+        engine.animateFilledSizeChanges(
             in: wsId,
             oldFrames: oldFrames,
-            newFrames: newFrames,
+            newFrames: engine.framesIncludingSizeAnimations(settledFrames(state: state), in: wsId, at: now),
             motion: motion,
-            yContainmentFrame: yContainmentFrame
+            orientation: orientation
         )
     }
 

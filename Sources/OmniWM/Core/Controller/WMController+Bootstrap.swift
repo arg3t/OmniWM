@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -7,27 +7,88 @@ import OmniWMIPC
 
 extension WMController {
     func configureInputRouting() {
+        presentationShortcutCache.layoutObserver.observe { [weak self] in
+            self?.presentationShortcutLayoutDidChange(KeyboardLayoutKeyCode.charactersByKeyCode())
+        }
         axManager.isWindowParked = { [workspaceManager] windowId in
-            workspaceManager.entry(forWindowId: windowId)?.hiddenState != nil
+            workspaceManager.withEntry(forWindowId: windowId) { $0.hiddenState != nil } == true
+        }
+        axManager.onParkFrameApplyFailed = { [weak self] result in
+            self?.layoutRefreshController.repairLayoutTransientPark(after: result)
         }
         intentLedger.seqProvider = { [eventIntake] in eventIntake.lastSeq }
         intentLedger.deadlineWheel = deadlineWheel
         focusPolicyEngine.intentLedger = intentLedger
         focusPolicyEngine.deadlineWheel = deadlineWheel
-        hotkeys.isOverviewMouseButtonCaptured = { [weak self] button in
-            self?.mouseEventHandler.state.capturedOverviewButton == button
+        hotkeys.isMouseButtonCaptured = { [weak self] button in
+            self?.mouseEventHandler.tapInputs.capturedOtherMouseButton == button
         }
         hotkeys.onCommand = { [weak self] invocation in
             guard let self else { return }
             if !eventIntake.enqueue(.hotkeyInvocation(invocation)) {
-                _ = commandHandler.handleHotkeyInvocation(invocation)
+                _ = CommandHandler.handleHotkeyInvocation(invocation, controller: self)
             }
+        }
+        hotkeys.onKeyboardModeChange = { [weak self] kind in
+            self?.keyboardModeDidChange(kind)
+        }
+        hotkeys.isKeyboardModeArmingBlocked = { [weak self] in
+            guard let self else { return true }
+            return secureInputMonitor.isSecureInputActive || isLockScreenActive
+        }
+        hotkeys.onWindowSwitcherAction = { [weak self] action, generation in
+            guard let self else { return }
+            if !eventIntake.enqueue(.windowSwitcherAction(action, generation: generation)) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleWindowSwitcherAction(action, generation: generation)
+                }
+            }
+        }
+        settings.onDynamicHotkeysChanged = { [weak self] in
+            guard let self else { return }
+            updateHotkeyBindings(settings.hotkeyBindings)
+        }
+    }
+
+    func configureMotionCallbacks() {
+        settings.gestures.onWorkspaceSwipeEnabledChange = { [weak self] in
+            self?.layoutRefreshController.workspaceSwipe.syncAvailability()
+        }
+        settings.onSlideWorkspaceSwitchesChanged = { [weak self] in
+            self?.layoutRefreshController.workspaceSwipe.syncAvailability()
+        }
+        motionPolicy.onAnimationsEnabledChange = { [weak self] in
+            self?.layoutRefreshController.workspaceSwipe.syncAvailability()
+            self?.workspaceBarManager.refreshShellShaders()
         }
     }
 
     func configureSurfaceCallbacks() {
+        configureAppTheming()
+        settings.focus.onParkingEdgeSettingsChange = { [weak self] in
+            self?.surfaceReconciler.noteWorldChanged()
+        }
         traceCaptureCoordinator.onStateChange = { [weak self] in
+            self?.syncScopeValidationWithRecording()
             self?.statusBarController?.handleTraceCaptureStateChange()
+        }
+        secureInputIndicator.openHotkeysSettings = { [weak self] in
+            self?.statusBarController?.openSettings(section: .hotkeys)
+        }
+        secureInputIndicator.showsExplanationAutomatically = settings.showSecureInputExplanation
+        settings.onShowSecureInputExplanationChanged = { [weak self] enabled in
+            self?.secureInputIndicator.showsExplanationAutomatically = enabled
+        }
+        tabRailManager.ringOrderedAbove = { [weak self] in self?.surfaceReconciler.ringWindowId(orderedAbove: $0) }
+        tabRailManager.onDrag = { [weak self] drag in
+            self?.mouseEventHandler.handleTabRailDrag(drag)
+        }
+        tabRailManager.acceptsDrags = { [weak self] info in
+            guard let self else { return false }
+            switch info.owner {
+            case .niriColumn: return isNiriStrip(info.workspaceId)
+            case .dwindleTile: return workspaceManager.activeLayoutKind(for: info.workspaceId) == .dwindle
+            }
         }
         tabRailManager.onSelect = { [weak self] info, visualIndex, token in
             guard let self else { return }
@@ -49,6 +110,9 @@ extension WMController {
     }
 
     func configureWorldCallbacks() {
+        workspaceManager.onHostedFamilyWorkspaceChanged = { [weak self] token, workspace in
+            self?.retargetHostedChildFocus(afterMoving: token, to: workspace)
+        }
         workspaceManager.onSessionStateChanged = { [weak self] surfaceScope in
             self?.handleSessionStateChanged(surfaceScope: surfaceScope)
         }
@@ -64,7 +128,11 @@ extension WMController {
             self?.axEventHandler.probeUnresolvedNativeFocus(after: handle.token)
         }
         workspaceManager.onWindowRemoved = { [weak self] entry in
+            self?.windowMarkRegistry.retire(entry.token)
             self?.windowActionHandlerStorage?.handleOverviewWindowRemoved(entry)
+            self?.layoutRefreshController.workspaceSwipe.windowRemoved(entry.token)
+            self?.niriEdgePictures.remove(entry.token)
+            PreviewCaptureCoordinator.shared.windowRemoved(entry.token)
         }
         workspaceManager.onDeferredWorkspaceMonitorMove = { [weak self] outcome in
             self?.layoutRefreshController.commitWorkspaceMonitorTransition(outcome)
@@ -97,6 +165,7 @@ extension WMController {
                     source: .focusPolicy
                 )
             )
+            self?.surfaceReconciler.reapplyParkingEdgeMasks()
         }
         MenuAnywhereController.shared.onMenuTrackingChanged = { [weak self] isTracking in
             guard let self else { return }
@@ -114,8 +183,8 @@ extension WMController {
         self.hiddenBarController.onCursorWarp = { [weak self] point in
             self?.mouseWarpHandler.noteProgrammaticCursorMove(to: point)
         }
-        self.hiddenBarController.statusItems.fallbackPlacementsProvider = { [weak self] in
-            self?.hiddenBarFallbackIconPlacements() ?? []
+        ownedWindowRegistry.onWindowWillClose = { [weak self] in
+            self?.releaseStaleOwnedSurfaceFocus()
         }
     }
 
@@ -137,20 +206,80 @@ extension WMController {
         }
     }
 
-    func updateHotkeyBindings(_ bindings: [HotkeyBinding], force: Bool = false) {
-        let enabledBindings = bindings.filter { binding in
-            switch binding.command {
-            case .presentation(.overview): settings.overview.enabled
-            case .presentation(.quakeTerminal): settings.quakeTerminal.enabled
-            default: true
-            }
+    func startConfigScript(at fileURL: URL) {
+        guard configScript == nil else { return }
+        let script = ConfigScriptController(
+            fileURL: fileURL,
+            settings: settings,
+            loader: configScriptLoader,
+            wmController: self
+        ) { [weak self] resolution in
+            guard let self else { return }
+            updateHotkeyBindings(settings.hotkeyBindings, scriptResolution: resolution)
+        }
+        script.onDiagnosticChanged = { [weak self] diagnostic in self?.configScriptDiagnostic = diagnostic }
+        script.onRulesChanged = { [weak self] in self?.updateAppRules() }
+        configScript = script
+        script.start()
+    }
+
+    func stopConfigScript() {
+        configScript?.stop()
+        configScript = nil
+    }
+
+    func stopConfigScriptForQuit() async {
+        guard let script = configScript else { return }
+        stopConfigScript()
+        await script.waitForLaunchCancellation()
+    }
+
+    func updateHotkeyBindings(
+        _ bindings: [HotkeyBinding],
+        force: Bool = false,
+        scriptResolution: ConfigScriptShortcutResolution? = nil
+    ) {
+        if let mask = windowRuleEngine.shortcutYields.hyperMask, mask != settings.hyperKeyModifiers.carbonMask {
+            reloadRuleShortcutYields()
+        }
+        let resolved = scriptResolution ?? configScript?.resolveBindings(for: bindings)
+        let enabledBindings = resolved?.bindings ?? bindings.filter {
+            !$0.command.isPresentationLocal && settings.isCommandFeatureEnabled($0.command)
         }
         hotkeys.updateBindings(
             enabledBindings,
             systemHyperTrigger: settings.systemHyperTrigger,
+            namedModes: resolved?.namedModes,
             force: force
         )
+        if scriptResolution == nil {
+            configScript?.publishDiagnostics(overrides: resolved?.overrides)
+        }
+        if presentationShortcutCache.updateBindings(settings.hotkeyBindings, effectiveBindings: enabledBindings) {
+            refreshOpenPresentationShortcuts()
+        }
         refreshHotkeyFailureSnapshots()
         refreshDiagnosticsIssues()
+        refreshKeyboardModeIndicator()
+    }
+
+    func presentationShortcuts() -> PresentationShortcuts {
+        presentationShortcutCache.shortcuts
+    }
+
+    func presentationShortcutLayoutDidChange(_ layout: [UInt16: UInt16]) {
+        guard presentationShortcutCache.updateLayout(layout) else { return }
+        refreshOpenPresentationShortcuts()
+    }
+
+    private func refreshOpenPresentationShortcuts() {
+        if focusPolicyEngine.hasLease(owner: .commandPalette) {
+            commandPaletteController.refreshPaletteShortcutsIfVisible()
+        }
+        windowActionHandlerStorage?.refreshOverviewShortcutsIfActive()
+    }
+
+    var isHyperTriggerActive: Bool {
+        hotkeys.isHyperTriggerActive
     }
 }

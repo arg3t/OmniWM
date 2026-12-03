@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Carbon
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 extension IPCPresentationCommand {
@@ -24,7 +25,7 @@ extension IPCPresentationCommand {
                 bundle: .omniWM
             )
         case .hiddenBar: LocalizedStringResource(
-                "command.presentation.hiddenBar", defaultValue: "Toggle Hidden Icons Bar", table: "Commands",
+                "command.presentation.hiddenBar", defaultValue: "Toggle Hidden Icons Panel", table: "Commands",
                 bundle: .omniWM
             )
         }

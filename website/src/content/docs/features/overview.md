@@ -5,18 +5,22 @@ sidebar:
   order: 3
 ---
 
-Press `Option + Shift + O` and all of your workspaces' windows fly into a scrollable overview of thumbnails. Workspaces with no windows are hidden. Configure the 50–150% baseline zoom plus backdrop and window-border colors in **Settings → Overview**.
+Press `Option + Shift + O` and all of your workspaces' windows fly into a scrollable overview of thumbnails. Empty workspaces remain visible by default. The workspace bar's **Hide empty workspaces** setting also applies to Overview on that display; when enabled, it hides inactive empty workspaces and keeps the active workspace visible. Configure the 50–150% zoom, scrolling controls, and backdrop and window-border colors in **Settings → Overview**.
 
-**Unreleased:** Builds from `main` can turn Overview off in Settings. Its shortcut, mouse button, gesture, and commands then stop opening it; saved input assignments return when it is re-enabled.
+Turn Overview off in Settings. Its shortcut, mouse button, gesture, and commands then stop opening it; saved input assignments return when it is re-enabled.
 
 ## Finding and focusing windows
+
+**Unreleased — available when building from `main`.** Change the display, selection and close-window shortcuts in **Settings > Keyboard Shortcuts > Overview**. The keys below are the defaults. If a local shortcut shares the Overview toggle’s chord, the toggle takes precedence. Settings shows which binding wins.
 
 - Type to filter by window title or app name, including inactive members of Niri tabbed columns and Dwindle groups; `Backspace` deletes search text.
 - Grouped windows share one preview card. Use its arrows or click the position indicator to choose a window by title. Small Dwindle cards use a compact count picker. Browsing changes the preview; the chosen window becomes active when you dismiss Overview to it.
 - `Arrow Keys` navigate spatially; `Left` / `Right` stay within the current workspace. `Tab` / `Shift + Tab` cycle forward or backward through matching windows, and keyboard navigation automatically scrolls the selected thumbnail into view.
+- `Control + Tab` / `Control + Shift + Tab` move keyboard navigation to the next or previous display in Overview. The current search stays in place and the destination display selects its first match.
 - `Enter` focuses the selected window; pressing and releasing a thumbnail without dragging it focuses that window. `Escape`, the configured Overview shortcut, and clicking the backdrop also dismiss Overview and focus the current selection; `Escape` does not clear search first.
-- Mouse and trackpad scrolling follow the system Natural Scrolling setting.
-- `Alt (Option) + Shift + Mouse Scroll` temporarily zooms the current overview; the next opening starts from the configured baseline.
+- With the pointer over a thumbnail, spread two fingers on the trackpad to zoom in. Lift at 1.5× or more with the pointer still over the same thumbnail to focus it. Lift below 1.5× to stay in Overview.
+- Mouse and trackpad scrolling follow the system Natural Scrolling setting. **Invert Scrolling Direction** under **Settings → Overview → Input** reverses it for both; **Mouse Wheel Speed** changes wheel scrolling without changing trackpad speed.
+- `Alt (Option) + Shift + Mouse Scroll` changes the zoom. Closing Overview saves that zoom for the next opening.
 - If another application takes focus, Overview dismisses without stealing focus back.
 - With the Overview gesture enabled in **Settings → Mouse & Trackpad**, a three- or four-finger swipe up tracks your fingers like Mission Control: release past halfway or flick to open, release early to cancel, and swipe down to close. With OmniWM animations disabled or macOS Reduce Motion enabled, swipes open and close Overview without the finger-tracked transition.
 

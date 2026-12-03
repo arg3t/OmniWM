@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -62,16 +62,15 @@ final class FloatingWindowRaiser {
         let batches: [[RaisableSurface]]
     }
 
-    func raiseAllFloatingWindows() {
-        guard let controller else { return }
-        guard !controller.isLockScreenActive else { return }
-        if controller.hasStartedServices {
-            guard !controller.isFrontmostAppLockScreen() else { return }
-        }
+    func raiseAllFloatingWindows() -> ExternalCommandResult {
+        guard let controller, canRaiseWindows(controller) else { return .ignoredDisabled }
+        let restored = controller.restoreVisibleWorkspaceInactiveFloatingWindows()
+        guard let plan = makeRaiseAllFloatingPlan() else { return restored > 0 ? .executed : .noChange }
+        raise(plan, controller: controller)
+        return .executed
+    }
 
-        controller.restoreVisibleWorkspaceInactiveFloatingWindows()
-        guard let plan = makeRaiseAllFloatingPlan() else { return }
-
+    private func raise(_ plan: FloatingWindowRaisePlan, controller: WMController) {
         for batch in plan.batches {
             for surface in batch {
                 controller.performWindowOrdering(windowId: surface.windowId)
@@ -81,24 +80,45 @@ final class FloatingWindowRaiser {
         }
     }
 
-    func hasRaisableFloatingWindows() -> Bool {
-        makeRaiseAllFloatingPlan() != nil || controller?.hasVisibleWorkspaceInactiveFloatingWindows() == true
+    func toggleFloatingFocus() -> ExternalCommandResult {
+        guard let controller, canRaiseWindows(controller),
+              let workspaceId = controller.activeWorkspace()?.id
+        else { return .noChange }
+        let workspaceManager = controller.workspaceManager
+
+        if workspaceManager.isFloatingFocusToggleSource(controller.focusedManagedTokenForCommand(), in: workspaceId) {
+            guard let target = workspaceManager.preferredFocusToken(in: workspaceId) else { return .noChange }
+            return controller.windowActionHandler.navigateToWindowInternal(token: target, workspaceId: workspaceId)
+                ? .executed
+                : .noChange
+        }
+
+        controller.layoutRefreshController.restoreWorkspaceInactiveFloatingWindows(activeWorkspaceIds: [workspaceId])
+        guard let target = workspaceManager.floatingFocusToggleTarget(in: workspaceId) else { return .noChange }
+        if let plan = makeRaiseAllFloatingPlan(in: workspaceId) {
+            raise(plan, controller: controller)
+        }
+        controller.focusWindow(target)
+        return .executed
     }
 
-    private func makeRaiseAllFloatingPlan() -> FloatingWindowRaisePlan? {
+    private func canRaiseWindows(_ controller: WMController) -> Bool {
+        guard !controller.isLockScreenActive else { return false }
+        if controller.hasStartedServices {
+            return !controller.isFrontmostAppLockScreen()
+        }
+        return true
+    }
+
+    private func makeRaiseAllFloatingPlan(in workspaceId: WorkspaceDescriptor.ID? = nil) -> FloatingWindowRaisePlan? {
         guard let controller else { return nil }
 
-        let managedSurfaces = controller.workspaceManager.visibleWorkspaceIds()
-            .flatMap { workspaceId in
-                controller.workspaceManager.floatingEntries(in: workspaceId)
-            }
-            .filter { entry in
-                entry.layoutReason == .standard
-                    && !controller.workspaceManager.isWindowSuppressedByMacOS(entry.token)
-                    && !controller.workspaceManager.isHiddenInCorner(entry.token)
-            }
+        let workspaceIds = workspaceId.map { [$0] } ?? Array(controller.workspaceManager.visibleWorkspaceIds())
+        let managedSurfaces = workspaceIds
+            .flatMap { controller.workspaceManager.floatingEntries(in: $0) }
+            .filter { controller.workspaceManager.isFloatingWindowDisplayable($0) }
             .map(RaisableSurface.managed)
-        let ownedSurfaces = visibleOwnedWindowsProvider()
+        let ownedSurfaces = workspaceId != nil ? [] : visibleOwnedWindowsProvider()
             .filter { $0.windowNumber > 0 }
             .map(RaisableSurface.owned)
         let surfaces = managedSurfaces + ownedSurfaces
@@ -178,11 +198,7 @@ final class FloatingWindowRaiser {
 
         switch surface {
         case let .managed(entry):
-            controller.performWindowFronting(
-                pid: entry.pid,
-                windowId: entry.windowId,
-                axRef: entry.axRef
-            )
+            controller.performWindowFronting(entry)
         case let .owned(window):
             frontOwnedWindow(window)
         }

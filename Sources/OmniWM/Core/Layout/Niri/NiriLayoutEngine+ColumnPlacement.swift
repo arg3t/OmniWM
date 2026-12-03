@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -8,14 +8,16 @@ extension NiriLayoutEngine {
     func layoutSingleWindow(
         _ single: SingleWindowLayoutContext,
         context: NiriCalculationContext,
-        result: inout LayoutResult
+        result: inout LayoutResult,
+        viewportOffset: CGFloat = 0
     ) {
+        if context.recordsPresentationGeometry { single.container.edgeHiddenFrame = nil }
         let layoutArea = context.area
         let orientation = context.orientation
         let time = context.time
         let canonicalRect = resolvedSingleWindowRect(
             for: single,
-            in: layoutArea.workingFrame,
+            in: layoutArea.singleWindowFrame,
             borderSafeFillFrame: layoutArea.borderSafeFillFrame,
             fullscreenLayoutFrame: layoutArea.fullscreenLayoutFrame,
             scale: layoutArea.scale,
@@ -27,7 +29,8 @@ extension NiriLayoutEngine {
             workspaceOffset: 0,
             scale: layoutArea.scale,
             time: time,
-            orientation: orientation
+            orientation: orientation,
+            viewportOffset: viewportOffset
         )
         layoutContainer(
             container: single.container,
@@ -38,10 +41,29 @@ extension NiriLayoutEngine {
         )
     }
 
+    func layoutProjectedColumns(
+        _ columns: [NiriProjectedColumn],
+        selection: NiriViewportSelection,
+        context: NiriCalculationContext,
+        sampling: NiriViewportSampling,
+        result: inout LayoutResult
+    ) {
+        let prepared = prepareLayoutColumns(
+            columns, area: context.area, primaryGap: context.primaryGap,
+            time: context.time, orientation: context.orientation
+        )
+        let pass = columnLayoutPass(
+            selection: selection, columns: columns, prepared: prepared, context: context, sampling: sampling
+        )
+        for index in columns.indices {
+            layoutProjectedColumn(columns[index], prepared: prepared[index], at: index, pass: pass, result: &result)
+        }
+    }
+
     func columnLayoutPass(
         selection: NiriViewportSelection,
         columns: [NiriProjectedColumn],
-        prepared: NiriPreparedLayoutColumns,
+        prepared: borrowing [NiriPreparedLayoutColumn],
         context: NiriCalculationContext,
         sampling: NiriViewportSampling
     ) -> NiriColumnLayoutPass {
@@ -50,7 +72,8 @@ extension NiriLayoutEngine {
             columns: columns,
             in: selection.workspaceId
         )
-        let activePosition = prepared.positions[activeIndex]
+        let activeColumn = prepared[activeIndex]
+        let activePosition = activeColumn.position
         let viewPosition = activePosition + sampling.viewOffset
         let viewPositions = sampling.settledVisibilityOffset
             .map { [activePosition + $0, viewPosition] } ?? [viewPosition]
@@ -60,7 +83,6 @@ extension NiriLayoutEngine {
         }
         return NiriColumnLayoutPass(
             context: context,
-            prepared: prepared,
             viewport: NiriLayoutViewport(
                 area: context.area, orientation: context.orientation, workspaceOffset: 0,
                 viewPositions: viewPositions, revealMargin: revealMargin
@@ -68,8 +90,9 @@ extension NiriLayoutEngine {
             activeIndex: activeIndex,
             viewPosition: viewPosition,
             selectedNodeId: selection.state.selectedNodeId,
-            settledContentFrame: sampling.isSettled
-                ? settledContentFrame(context: context, activeSpan: prepared.spans[activeIndex]) : nil
+            isSettled: sampling.isSettled,
+            tuckContentFrame: sampling.isSettled || sampling.tucksStationaryEdges
+                ? settledContentFrame(context: context, activeSpan: activeColumn.span) : nil
         )
     }
 
@@ -77,23 +100,46 @@ extension NiriLayoutEngine {
         let area = context.area.workingFrame
         switch context.orientation {
         case .horizontal:
-            return area.insetBy(dx: ((area.width - activeSpan) / 2).clamped(to: 0 ... context.primaryGap), dy: 0)
+            return area.insetBy(
+                dx: settledContentInset(viewportSpan: area.width, activeSpan: activeSpan, gap: context.primaryGap),
+                dy: 0
+            )
         case .vertical:
-            return area.insetBy(dx: 0, dy: ((area.height - activeSpan) / 2).clamped(to: 0 ... context.primaryGap))
+            return area.insetBy(
+                dx: 0,
+                dy: settledContentInset(viewportSpan: area.height, activeSpan: activeSpan, gap: context.primaryGap)
+            )
         }
+    }
+
+    func settledContentInset(viewportSpan: CGFloat, activeSpan: CGFloat, gap: CGFloat) -> CGFloat {
+        ((viewportSpan - activeSpan) / 2).clamped(to: 0 ... gap)
     }
 
     func layoutProjectedColumn(
         _ column: NiriProjectedColumn,
+        prepared: NiriPreparedLayoutColumn,
         at index: Int,
         pass: NiriColumnLayoutPass,
         result: inout LayoutResult
     ) {
         let visibility = pass.viewport.columnVisibility(
-            in: pass.prepared, at: index, viewPosition: pass.viewPosition,
+            for: prepared, at: (index: index, isActive: index == pass.activeIndex), viewPosition: pass.viewPosition,
             hiddenPlacementMonitor: pass.context.hiddenPlacementMonitor,
-            hiddenPlacementMonitors: pass.context.hiddenPlacementMonitors
+            hiddenPlacementMonitors: pass.context.hiddenPlacementMonitors,
+            edgePictures: pass.context.orientation == .vertical ? pass.context.edgePictures.columnState(
+                column, activeTab: column.column.isTabbed ? projectedActiveWindow(in: column) : nil,
+                isActive: index == pass.activeIndex, isSettled: pass.isSettled
+            ) : .none
         )
+        if pass.context.recordsPresentationGeometry {
+            column.column.edgeHiddenFrame = visibility.isEdgeHidden ? visibility.visibleRect : nil
+            if case .hidden = visibility.state {
+                column.column.isParked = true
+            } else {
+                column.column.isParked = false
+            }
+        }
         let renderedRect = renderedColumnFrame(column, at: index, visibility: visibility, pass: pass, result: &result)
         layoutContainer(
             container: column.column,
@@ -110,6 +156,36 @@ extension NiriLayoutEngine {
             ),
             result: &result.frames
         )
+        if visibility.isEdgeHidden {
+            recordEdgeHiddenFrames(column, visibility: visibility, pass: pass, result: &result.edgeHiddenFrames)
+        }
+    }
+
+    private func recordEdgeHiddenFrames(
+        _ column: NiriProjectedColumn,
+        visibility: NiriColumnVisibility,
+        pass: NiriColumnLayoutPass,
+        result: inout [WindowToken: CGRect]
+    ) {
+        let activeTab = column.column.isTabbed ? projectedActiveWindow(in: column) : nil
+        for window in column.windows {
+            guard window.sizingMode == .normal,
+                  activeTab == nil || window === activeTab,
+                  let canonicalFrame = window.frame
+            else { continue }
+            let baseFrame = canonicalFrame.offsetBy(
+                dx: visibility.visibleRect.minX - visibility.canonicalRect.minX,
+                dy: visibility.visibleRect.minY - visibility.canonicalRect.minY
+            )
+            let frame = window.animatedFrame(
+                from: baseFrame,
+                within: visibility.visibleRect,
+                at: pass.context.time,
+                orientation: pass.context.orientation
+            ).roundedToPhysicalPixels(scale: pass.context.area.scale)
+            guard frame.intersects(pass.context.area.viewFrame) else { continue }
+            result[window.token] = frame
+        }
     }
 
     private func renderedColumnFrame(
@@ -125,13 +201,13 @@ extension NiriLayoutEngine {
         let renderedContainerRect: CGRect
         switch visibility.state {
         case .visible:
-            if let settledContentFrame = pass.settledContentFrame,
+            if let tuckContentFrame = pass.tuckContentFrame,
                idx != pass.activeIndex,
-               projectedColumn.windows.allSatisfy({ $0.sizingMode == .normal && $0.id != pass.selectedNodeId })
+               Self.parksOutsideContent(projectedColumn.windows.span, selected: pass.selectedNodeId)
             {
                 renderedContainerRect = layoutArea.settledRenderedContainerRect(
                     visibilityRect,
-                    contentFrame: settledContentFrame,
+                    contentFrame: tuckContentFrame,
                     orientation: orientation
                 )
             } else {
@@ -144,13 +220,15 @@ extension NiriLayoutEngine {
                     orientation: orientation
                 )
                 let activeWindow = projectedActiveWindow(in: projectedColumn)
-                for window in projectedColumn.windows where window !== activeWindow {
-                    result.hiddenHandles[window.token] = parkEdge.encodedHideSide
+                let windowSpan = projectedColumn.windows.span
+                for index in windowSpan.indices where windowSpan[index] !== activeWindow {
+                    result.hiddenHandles[windowSpan[index].token] = parkEdge.encodedHideSide
                 }
             }
         case let .hidden(hiddenEdge):
-            for window in projectedColumn.windows {
-                result.hiddenHandles[window.token] = hiddenEdge.encodedHideSide
+            let windowSpan = projectedColumn.windows.span
+            for index in windowSpan.indices {
+                result.hiddenHandles[windowSpan[index].token] = hiddenEdge.encodedHideSide
             }
             renderedContainerRect = layoutArea.hiddenRenderedContainerRect(
                 canonicalRect: visibility.canonicalRect,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -19,15 +19,15 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
         export.workspaceBar.showItemBackgrounds = false
         export.workspaceBar.showAccentHighlights = false
         export.workspaceBar.inactiveIconOpacity = 0.25
-        let data = try SettingsTOMLCodec.encode(export)
-        let toml = String(decoding: data, as: UTF8.self)
+        let data = try SettingsLuauDocument.initialSource(export)
+        let source = String(decoding: data, as: UTF8.self)
 
-        XCTAssertTrue(toml.contains("transparentBackground = true"))
-        XCTAssertTrue(toml.contains("solidBlackBackground = true"))
-        XCTAssertTrue(toml.contains("showItemBackgrounds = false"))
-        XCTAssertTrue(toml.contains("showAccentHighlights = false"))
-        XCTAssertTrue(toml.contains("inactiveIconOpacity = 0.25"))
-        let decoded = try SettingsTOMLCodec.decode(data)
+        XCTAssertTrue(source.contains("transparentBackground = true"))
+        XCTAssertTrue(source.contains("solidBlackBackground = true"))
+        XCTAssertTrue(source.contains("showItemBackgrounds = false"))
+        XCTAssertTrue(source.contains("showAccentHighlights = false"))
+        XCTAssertTrue(source.contains("inactiveIconOpacity = 0.25"))
+        let decoded = try SettingsLuauFixture.decode(data)
         XCTAssertTrue(decoded.workspaceBar.transparentBackground)
         XCTAssertTrue(decoded.workspaceBar.solidBlackBackground)
         XCTAssertFalse(decoded.workspaceBar.showItemBackgrounds)
@@ -35,9 +35,9 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
         XCTAssertEqual(decoded.workspaceBar.inactiveIconOpacity, 0.25)
     }
 
-    func testCurrentSchemaDefaultsMissingAppearanceSettingsWithoutMigration() throws {
-        let data = try SettingsTOMLCodec.encode(.defaults())
-        let toml = String(decoding: data, as: UTF8.self)
+    func testOmittedAppearanceSettingsUseDefaults() throws {
+        let data = try SettingsLuauDocument.initialSource(.defaults())
+        let source = String(decoding: data, as: UTF8.self)
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter {
                 !$0.contains("inactiveIconOpacity") &&
@@ -48,10 +48,8 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
             }
             .joined(separator: "\n")
 
-        let result = try SettingsTOMLCodec.decodeForLoad(Data(toml.utf8))
-        XCTAssertTrue(toml.contains("schemaVersion = 3"))
-        XCTAssertNil(result.migration)
-        XCTAssertNil(result.migratedData)
+        let result = try SettingsLuauDocument(Data(source.utf8))
+
         XCTAssertFalse(result.export.workspaceBar.transparentBackground)
         XCTAssertFalse(result.export.workspaceBar.solidBlackBackground)
         XCTAssertTrue(result.export.workspaceBar.showItemBackgrounds)
@@ -70,7 +68,7 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
             showItemBackgrounds: true,
             showAccentHighlights: true
         )]
-        let toml = String(decoding: try SettingsTOMLCodec.encode(export), as: UTF8.self)
+        let source = String(decoding: try SettingsLuauDocument.initialSource(export), as: UTF8.self)
         for keyValue in [
             "transparentBackground = false",
             "solidBlackBackground = false",
@@ -79,21 +77,14 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
             "inactiveIconOpacity = 0.5"
         ] {
             let key = keyValue.components(separatedBy: " = ")[0]
-            let matches = toml.ranges(of: keyValue)
+            let matches = source.ranges(of: keyValue)
             XCTAssertEqual(matches.count, 2, key)
             for range in matches {
-                var invalid = toml
+                var invalid = source
                 invalid.replaceSubrange(range, with: "\(key) = \"invalid\"")
-                XCTAssertThrowsError(try SettingsTOMLCodec.decode(Data(invalid.utf8)), key)
+                XCTAssertThrowsError(try SettingsLuauFixture.decode(Data(invalid.utf8)), key)
             }
         }
-    }
-
-    func testMissingExistingRequiredWorkspaceBarFieldStillFails() throws {
-        let data = try SettingsTOMLCodec.encode(.defaults())
-        let toml = String(decoding: data, as: UTF8.self)
-            .replacingOccurrences(of: "showLabels = true\n", with: "")
-        XCTAssertThrowsError(try SettingsTOMLCodec.decode(Data(toml.utf8)))
     }
 
     func testMonitorAppearanceOverrideRoundTrips() throws {
@@ -110,7 +101,7 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
             MonitorBarSettings(monitorName: "External")
         ]
 
-        let decoded = try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(export))
+        let decoded = try SettingsLuauFixture.decode(SettingsLuauDocument.initialSource(export))
 
         XCTAssertEqual(decoded.monitorBarSettings[0].inactiveIconOpacity, 0.2)
         XCTAssertEqual(decoded.monitorBarSettings[0].transparentBackground, true)
@@ -169,36 +160,6 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testResolvedBarSettingsUsesDefaultsWhenOverrideNil() {
-        let settings = makeSettingsStore()
-        settings.workspaceBar.inactiveIconOpacity = 0.5
-        settings.workspaceBar.transparentBackground = false
-        settings.workspaceBar.solidBlackBackground = false
-        settings.workspaceBar.showItemBackgrounds = true
-        settings.workspaceBar.showAccentHighlights = true
-        let monitor = Monitor(
-            id: .init(displayId: 7),
-            displayId: 7,
-            frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
-            visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 950),
-            hasNotch: true,
-            name: "Built-in"
-        )
-
-        settings.workspaceBar.update(
-            MonitorBarSettings(monitorName: "Built-in"),
-            for: monitor
-        )
-
-        let resolved = settings.workspaceBar.resolved(for: monitor)
-        XCTAssertEqual(resolved.inactiveIconOpacity, 0.5)
-        XCTAssertFalse(resolved.transparentBackground)
-        XCTAssertFalse(resolved.solidBlackBackground)
-        XCTAssertTrue(resolved.showItemBackgrounds)
-        XCTAssertTrue(resolved.showAccentHighlights)
-    }
-
-    @MainActor
     func testAppearanceSettingsApplyAndExport() {
         let settings = makeSettingsStore()
         var export = SettingsExport.defaults()
@@ -219,27 +180,18 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testNonfiniteOpacityNormalizesWhenTOMLIsApplied() throws {
+    func testNonfiniteOpacityRejectsTheSettingsFile() throws {
         var export = SettingsExport.defaults()
         export.workspaceBar.inactiveIconOpacity = 0.5
         export.monitorBarSettings = [MonitorBarSettings(monitorName: "Built-in", inactiveIconOpacity: 0.5)]
-        let toml = String(decoding: try SettingsTOMLCodec.encode(export), as: UTF8.self)
+        let source = String(decoding: try SettingsLuauDocument.initialSource(export), as: UTF8.self)
 
-        for literal in ["nan", "inf", "-inf"] {
-            let data = Data(toml.replacingOccurrences(
+        for literal in ["math.huge", "-math.huge", "(0 / 0)"] {
+            let data = Data(source.replacingOccurrences(
                 of: "inactiveIconOpacity = 0.5",
                 with: "inactiveIconOpacity = \(literal)"
             ).utf8)
-            let decoded = try SettingsTOMLCodec.decode(data)
-            let settings = makeSettingsStore()
-            settings.applyExport(decoded)
-
-            XCTAssertNil(settings.workspaceBar.inactiveIconOpacity, literal)
-            XCTAssertNil(settings.workspaceBar.monitorOverrides.first?.inactiveIconOpacity, literal)
-            let normalized = settings.toExport()
-            XCTAssertNil(normalized.workspaceBar.inactiveIconOpacity, literal)
-            XCTAssertNil(normalized.monitorBarSettings.first?.inactiveIconOpacity, literal)
-            XCTAssertEqual(try SettingsTOMLCodec.decode(SettingsTOMLCodec.encode(normalized)), normalized)
+            XCTAssertThrowsError(try SettingsLuauFixture.decode(data), literal)
         }
     }
 
@@ -270,36 +222,57 @@ final class WorkspaceBarAppearanceSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testResetAppearanceOverridesRestoresGlobalValues() {
-        let settings = makeSettingsStore()
-        let monitor = makeMonitor()
-        settings.workspaceBar.inactiveIconOpacity = 0.8
-        settings.workspaceBar.transparentBackground = true
-        settings.workspaceBar.solidBlackBackground = true
-        settings.workspaceBar.update(
-            MonitorBarSettings(
-                monitorName: monitor.name,
-                inactiveIconOpacity: 0.2,
-                transparentBackground: false,
-                solidBlackBackground: false,
-                showItemBackgrounds: false,
-                showAccentHighlights: false
-            ),
-            for: monitor
-        )
-        XCTAssertFalse(settings.workspaceBar.resolved(for: monitor).transparentBackground)
-        XCTAssertFalse(settings.workspaceBar.resolved(for: monitor).solidBlackBackground)
+    func testNilAppearanceOverrideFieldsFallBackToGlobalValues() {
+        let cases: [(
+            opacity: Double,
+            transparent: Bool,
+            solidBlack: Bool,
+            itemBackgrounds: Bool,
+            accentHighlights: Bool
+        )] = [
+            (0.8, true, true, true, true),
+            (0.5, false, false, true, true)
+        ]
+        for row in cases {
+            let settings = makeSettingsStore()
+            let monitor = makeMonitor()
+            settings.workspaceBar.inactiveIconOpacity = row.opacity
+            settings.workspaceBar.transparentBackground = row.transparent
+            settings.workspaceBar.solidBlackBackground = row.solidBlack
+            settings.workspaceBar.showItemBackgrounds = row.itemBackgrounds
+            settings.workspaceBar.showAccentHighlights = row.accentHighlights
+            settings.workspaceBar.update(
+                MonitorBarSettings(
+                    monitorName: monitor.name, monitorDisplayUUID: monitor.displayUUID,
+                    monitorDisplayId: monitor.displayId,
+                    inactiveIconOpacity: 0.2, transparentBackground: false, solidBlackBackground: false,
+                    showItemBackgrounds: false, showAccentHighlights: false
+                ),
+                for: monitor
+            )
+            let explicit = settings.workspaceBar.resolved(for: monitor)
+            XCTAssertEqual(explicit.inactiveIconOpacity, 0.2)
+            XCTAssertFalse(explicit.transparentBackground)
+            XCTAssertFalse(explicit.solidBlackBackground)
+            XCTAssertFalse(explicit.showItemBackgrounds)
+            XCTAssertFalse(explicit.showAccentHighlights)
 
-        settings.workspaceBar.update(MonitorBarSettings(monitorName: monitor.name), for: monitor)
-
-        let reset = settings.workspaceBar.resolved(for: monitor)
-        XCTAssertEqual(reset.inactiveIconOpacity, 0.8)
-        XCTAssertTrue(reset.transparentBackground)
-        XCTAssertTrue(reset.solidBlackBackground)
-        XCTAssertTrue(reset.showItemBackgrounds)
-        XCTAssertTrue(reset.showAccentHighlights)
-        settings.workspaceBar.inactiveIconOpacity = nil
-        XCTAssertNil(settings.workspaceBar.resolved(for: monitor).inactiveIconOpacity)
+            settings.workspaceBar.update(
+                MonitorBarSettings(
+                    monitorName: monitor.name, monitorDisplayUUID: monitor.displayUUID,
+                    monitorDisplayId: monitor.displayId
+                ),
+                for: monitor
+            )
+            let fallback = settings.workspaceBar.resolved(for: monitor)
+            XCTAssertEqual(fallback.inactiveIconOpacity, row.opacity)
+            XCTAssertEqual(fallback.transparentBackground, row.transparent)
+            XCTAssertEqual(fallback.solidBlackBackground, row.solidBlack)
+            XCTAssertEqual(fallback.showItemBackgrounds, row.itemBackgrounds)
+            XCTAssertEqual(fallback.showAccentHighlights, row.accentHighlights)
+            settings.workspaceBar.inactiveIconOpacity = nil
+            XCTAssertNil(settings.workspaceBar.resolved(for: monitor).inactiveIconOpacity)
+        }
     }
 }
 

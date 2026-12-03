@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import SwiftUI
 
@@ -13,22 +13,37 @@ struct AppRulesView: View {
     @State private var pendingDeleteRule: AppRule?
     @State private var searchText = ""
     @State private var pendingSelection: AppRule.ID?
+    @State private var pendingDraft: AppRuleDraft?
     @State private var isConfirmingDiscard = false
+    @GestureState private var dragOriginWidth: CGFloat?
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
-        NavigationSplitView {
-            AppRulesSidebar(
-                rules: settings.appRules,
-                searchText: $searchText,
-                selection: selectionBinding,
-                onAdd: { presentNewRule() },
-                onDelete: { pendingDeleteRule = $0 },
-                onMove: moveHandler
-            )
-        } detail: {
-            detailColumn
+        GeometryReader { geometry in
+            let availableWidth = geometry.size.width
+            let wide = availableWidth >= AppRulesSidebarSizing.wideLayoutThreshold
+            let sidebarWidth = AppRulesSidebarSizing.clamped(editorState.sidebarWidth, availableWidth: availableWidth)
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                sidebar
+                    .frame(width: wide ? sidebarWidth : nil)
+                    .frame(maxHeight: wide ? .infinity : selectedRuleId == nil ? 220 : 0)
+                    .clipped()
+                if wide {
+                    sidebarResizeHandle(width: sidebarWidth, availableWidth: availableWidth)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    if !wide, selectedRuleId != nil {
+                        Button("All Rules", systemImage: "chevron.left") { selectionBinding.wrappedValue = nil }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                    }
+                    detailColumn
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            }
         }
-        .navigationSplitViewStyle(.balanced)
         .sheet(item: $addDraft, content: addSheet)
         .onAppear(perform: presentRequestedDraft)
         .onChange(of: editorState.requestedDraft?.id) { _, _ in presentRequestedDraft() }
@@ -50,13 +65,20 @@ struct AppRulesView: View {
         ) {
             Button("Discard Changes", role: .destructive) {
                 editorState.isDirty = false
-                selectedRuleId = pendingSelection
+                if let pendingDraft {
+                    selectedRuleId = nil
+                    addDraft = pendingDraft
+                    self.pendingDraft = nil
+                } else {
+                    selectedRuleId = pendingSelection
+                }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { pendingDraft = nil }
         } message: {
             Text("You have unsaved changes to this app rule.")
         }
-        .frame(minWidth: 880, minHeight: 680)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
     }
 
     private var selectionBinding: Binding<AppRule.ID?> {
@@ -71,6 +93,61 @@ struct AppRulesView: View {
                 }
             }
         )
+    }
+
+    private var sidebar: some View {
+        AppRulesSidebar(
+            rules: settings.appRules,
+            scriptRules: controller.configScript?.acceptedRules ?? [],
+            searchText: $searchText,
+            selection: selectionBinding,
+            onAdd: { presentNewRule() },
+            onDelete: { pendingDeleteRule = $0 },
+            onMove: moveHandler
+        )
+    }
+
+    private func sidebarResizeHandle(width: CGFloat, availableWidth: CGFloat) -> some View {
+        let step = AppRulesSidebarSizing.keyboardStep
+        return Divider()
+            .frame(width: AppRulesSidebarSizing.handleWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($dragOriginWidth) { value, origin, _ in
+                        let start = origin ?? width
+                        origin = start
+                        editorState.sidebarWidth = AppRulesSidebarSizing.resized(
+                            from: start,
+                            dividerOffset: value.translation.width,
+                            layoutDirection: layoutDirection,
+                            availableWidth: availableWidth
+                        )
+                    }
+            )
+            .focusable()
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                editorState.sidebarWidth = AppRulesSidebarSizing.resized(
+                    from: width,
+                    dividerOffset: press.key == .rightArrow ? step : -step,
+                    layoutDirection: layoutDirection,
+                    availableWidth: availableWidth
+                )
+                return .handled
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Rule list width")
+            .accessibilityValue("\(Int(width.rounded())) pt")
+            .accessibilityAdjustableAction { direction in
+                let delta: CGFloat = switch direction {
+                case .increment: step
+                case .decrement: -step
+                @unknown default: 0
+                }
+                editorState.sidebarWidth = AppRulesSidebarSizing.clamped(width + delta, availableWidth: availableWidth)
+            }
     }
 
     @ViewBuilder private var detailColumn: some View {
@@ -148,21 +225,28 @@ struct AppRulesView: View {
     private func presentRequestedDraft() {
         guard let draft = editorState.requestedDraft else { return }
         editorState.requestedDraft = nil
+        selectedRuleId = nil
         presentNewRule(draft)
     }
 
     private func presentNewRule(_ draft: AppRuleDraft = AppRuleDraft()) {
-        addDraft = draft
+        if editorState.isDirty {
+            pendingDraft = draft
+            isConfirmingDiscard = true
+        } else {
+            addDraft = draft
+        }
     }
 
     private func presentNewRule(from snapshot: WindowDecisionDebugSnapshot) {
         guard let draft = AppRuleDraft.guided(from: snapshot) else { return }
-        addDraft = draft
+        presentNewRule(draft)
     }
 }
 
 struct AppRulesSidebar: View {
     let rules: [AppRule]
+    let scriptRules: [ConfigScriptRule]
     @Binding var searchText: String
     @Binding var selection: AppRule.ID?
     let onAdd: () -> Void
@@ -170,59 +254,73 @@ struct AppRulesSidebar: View {
     let onMove: ((IndexSet, Int) -> Void)?
 
     var body: some View {
-        List(selection: $selection) {
-            ForEach(filteredRules) { rule in
-                AppRuleSidebarRow(rule: rule)
-                    .tag(rule.id)
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            onDelete(rule)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
+        let rows = AppRulesSidebarRows(rules: rules, scriptRules: scriptRules, search: searchText)
+        VStack(alignment: .leading, spacing: 12) {
+            TextField("Search rules", text: $searchText)
+                .textFieldStyle(.roundedBorder)
+            Button("Add Rule", systemImage: "plus", action: onAdd)
+                .settingsField(.appRules)
+            List(selection: $selection) {
+                ForEach(rows.rules) { rule in
+                    AppRuleSidebarRow(rule: rule)
+                        .settingsField(.appRules, row: rule.id.uuidString)
+                        .tag(rule.id)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                onDelete(rule)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
                         }
-                    }
-            }
-            .onMove(perform: onMove)
+                }
+                .onMove(perform: onMove)
 
-            if rules.count > 1, onMove != nil {
-                Text("More specific rules win; ties break by order — drag to reorder.")
+                if rules.count > 1, onMove != nil {
+                    Text(
+                        "Each setting comes from the most specific matching rule that sets it; ties break by order — drag to reorder."
+                    )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .selectionDisabled()
                     .listRowSeparator(.hidden)
-            }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("App Rules")
-        .searchable(text: $searchText, prompt: "Search rules")
-        .overlay {
-            if !rules.isEmpty, filteredRules.isEmpty {
-                ContentUnavailableView.search(text: searchText)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(action: onAdd) {
-                    Label("Add app rule", systemImage: "plus")
-                        .labelStyle(.iconOnly)
                 }
-                .help("Add app rule")
-                .accessibilityLabel("Add app rule")
+                if !rows.scriptRules.isEmpty {
+                    Section("Script Rules") {
+                        ForEach(rows.scriptRules, id: \.rule.id) { row in
+                            let location = row.sourceLocation
+                            VStack(alignment: .leading, spacing: 2) {
+                                AppRuleSidebarRow(rule: row.rule)
+                                Text(verbatim: location)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(location)
+                                if rows.configuredIDs.contains(row.rule.id) {
+                                    Text("Overridden by Settings")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .selectionDisabled()
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+            .overlay {
+                if rules.isEmpty, scriptRules.isEmpty {
+                    ContentUnavailableView(
+                        "No App Rules",
+                        systemImage: "app.badge.checkmark",
+                        description: Text("Add a rule to choose how an app’s windows are managed.")
+                    )
+                } else if rows.rules.isEmpty, rows.scriptRules.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                }
             }
         }
-        .navigationSplitViewColumnWidth(min: 440, ideal: 520, max: 680)
-    }
-
-    private var filteredRules: [AppRule] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !query.isEmpty else { return rules }
-        return rules.filter { rule in
-            if rule.displayLabel.lowercased().contains(query) { return true }
-            if rule.bundleId.lowercased().contains(query) { return true }
-            return [rule.appNameSubstring, rule.titleSubstring, rule.titleRegex, rule.axRole, rule.axSubrole]
-                .compactMap { $0?.lowercased() }
-                .contains { $0.contains(query) }
-        }
+        .padding(12)
     }
 }
 
@@ -235,6 +333,8 @@ struct AppRuleSidebarRow: View {
                 Text(rule.displayLabel)
                     .font(.system(.body, design: .monospaced))
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(rule.displayLabel)
 
                 HStack(spacing: 4) {
                     badges
@@ -246,7 +346,9 @@ struct AppRuleSidebarRow: View {
             Text(rule.specificity.formatted())
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.tertiary)
-                .help("Match specificity \(rule.specificity) — higher specificity wins; ties break by list order")
+                .help(
+                    "Match specificity \(rule.specificity) — for each setting, the most specific matching rule wins; ties break by list order"
+                )
                 .accessibilityLabel("Specificity \(rule.specificity)")
         }
         .padding(.vertical, 2)
@@ -266,6 +368,19 @@ struct AppRuleSidebarRow: View {
                 text: String(localized: "WS"),
                 color: .green,
                 accessibilityLabel: String(localized: "Assigned to workspace \(workspace)")
+            )
+        }
+        if let slot = rule.validScratchpad {
+            RuleBadge(
+                text: String(localized: "SP \(slot.rawValue)"),
+                color: .mint,
+                accessibilityLabel: String(localized: "Joins scratchpad \(slot.rawValue)")
+            )
+        } else if rule.scratchpad != nil {
+            RuleBadge(
+                text: String(localized: "Scratchpad invalid"),
+                color: .red,
+                accessibilityLabel: String(localized: "Invalid scratchpad")
             )
         }
         if let width = rule.validInitialContainerPrimarySpan {
@@ -342,5 +457,29 @@ struct RuleBadge: View {
             .foregroundStyle(color)
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .accessibilityLabel(accessibilityLabel ?? text)
+    }
+}
+
+enum AppRulesSidebarSizing {
+    static let minimum: CGFloat = 200
+    static let standard: CGFloat = 230
+    static let handleWidth: CGFloat = 7
+    static let minimumEditorWidth: CGFloat = 400
+    static let wideLayoutThreshold: CGFloat = 760
+    static let keyboardStep: CGFloat = 20
+
+    static func clamped(_ width: CGFloat, availableWidth: CGFloat) -> CGFloat {
+        let maximum = max(minimum, availableWidth - handleWidth - minimumEditorWidth)
+        return min(max(width, minimum), maximum)
+    }
+
+    static func resized(
+        from origin: CGFloat,
+        dividerOffset: CGFloat,
+        layoutDirection: LayoutDirection,
+        availableWidth: CGFloat
+    ) -> CGFloat {
+        let growth = layoutDirection == .rightToLeft ? -dividerOffset : dividerOffset
+        return clamped(origin + growth, availableWidth: availableWidth)
     }
 }

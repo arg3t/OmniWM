@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
 @MainActor
-final class WorkspaceBarPanel: NSPanel {
+final class WorkspaceBarPanel: ShellFocusPanel {
     var targetScreen: NSScreen?
-    var interactionHandler: ((NSEvent, WorkspaceBarPanel) -> Bool)?
+    var onPress: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
-        if interactionHandler?(event, self) == true { return }
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            onPress?()
+        }
         super.sendEvent(event)
     }
 
@@ -22,7 +24,9 @@ final class WorkspaceBarPanel: NSPanel {
         let screenFrame = constrainingScreen.frame
 
         constrained.origin.x = max(screenFrame.minX, min(constrained.origin.x, screenFrame.maxX - constrained.width))
-        constrained.origin.y = max(screenFrame.minY, min(constrained.origin.y, screenFrame.maxY - constrained.height))
+        constrained.origin.y = WorkspaceBarGeometry.constrainedOriginY(
+            constrained.origin.y, height: constrained.height, screenFrame: screenFrame
+        )
 
         return constrained
     }

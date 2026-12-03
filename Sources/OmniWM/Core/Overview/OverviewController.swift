@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import QuartzCore
@@ -10,7 +10,11 @@ final class OverviewController {
     let motionPolicy: MotionPolicy
     private let environment: OverviewEnvironment
 
-    private(set) var state: OverviewState = .closed
+    private(set) var state: OverviewState = .closed {
+        didSet { if state.isOpen != oldValue.isOpen { onVisibilityChanged?() } }
+    }
+
+    var onVisibilityChanged: (() -> Void)?
     private let overviewSnapshot: OverviewSnapshot
     let drag: OverviewDragSession
     private let mutationSession: OverviewMutationSession
@@ -92,10 +96,7 @@ final class OverviewController {
             structuralActions: structuralActions,
             mutationSession: mutationSession
         )
-        thumbnailCapture = previewCapture ?? OverviewThumbnailCapture(
-            environment: environment,
-            ownedWindowRegistry: ownedWindowRegistry
-        )
+        thumbnailCapture = previewCapture ?? OverviewThumbnailCapture()
         input = OverviewInputHandler(
             projection: projection,
             windowSession: windowSession,
@@ -104,7 +105,7 @@ final class OverviewController {
         self.wmController = wmController
         self.motionPolicy = motionPolicy
         self.environment = environment
-        inputSession = OverviewInputSession(environment: environment)
+        inputSession = OverviewInputSession(environment: environment, wmController: wmController)
         connectSession(animationInstaller: animationInstaller, animationMediaTimeProvider: animationMediaTimeProvider)
     }
 
@@ -133,34 +134,16 @@ final class OverviewController {
         thumbnailCapture.onPreview = { [weak windowSession] handle, frame in
             windowSession?.updatePreview(frame, for: handle)
         }
+        thumbnailCapture.onCaptureStarted = { [weak self] in self?.environment.onThumbnailCaptureStarted() }
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            endOwnedSession()
-            cleanup()
-        }
+    isolated deinit {
+        endOwnedSession()
+        cleanup()
     }
 }
 
 extension OverviewController {
-    func toggle() {
-        switch state {
-        case .closed:
-            open()
-        case .opening:
-            if isInteractiveTransitionActive, transitionProgress < 0.5 {
-                commitOpen()
-            } else {
-                input.dismissToSelection(animated: true)
-            }
-        case .open:
-            input.dismissToSelection(animated: true)
-        case .closing:
-            reverseClosingTransition()
-        }
-    }
-
     func performStructuralHotkey(_ command: HotkeyCommand, selectedHandle: WindowHandle) -> StructuralMutationOutcome? {
         structuralActions.performStructuralHotkey(command, selectedHandle: selectedHandle)
     }
@@ -233,7 +216,12 @@ extension OverviewController {
         projection.scale = presentation.configuredScale
         overviewSnapshot.build()
 
-        if let focusedHandle = wmController.workspaceManager.selectedManagedHandle,
+        let manager = wmController.workspaceManager
+        let focusedToken = manager.selectedManagedToken.map { token in
+            manager.entry(for: token)?.target.hostedMetadata?.role.isSheet == true
+                ? manager.hostedFamilyRoot(for: token) ?? token : token
+        }
+        if let focusedHandle = focusedToken.flatMap({ manager.handle(for: $0) }),
            overviewSnapshot.windows[focusedHandle] != nil
         {
             projection.selectedWindowHandle = focusedHandle
@@ -460,12 +448,20 @@ extension OverviewController {
         focusSession.pendingPostCloseHandoffValidity = nil
     }
 
-    func activateOwnedSession() {
+    func activateForInteraction() {
         environment.activateOmniWM()
+        guard let window = windowSession.primaryOverviewWindow() else { return }
+        inputSession.claimKeyboard()
+        window.show(asKeyWindow: true)
+    }
+
+    func refreshOverviewShortcutsIfActive() {
+        inputSession.refreshShortcutsIfActive()
     }
 
     func handleApplicationDidResignActive() {
         guard state.isOpen else { return }
+        inputSession.releaseKeyboard()
         dismiss(reason: .externalDeactivation, animated: true)
     }
 

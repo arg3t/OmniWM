@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -10,42 +10,23 @@ final class WorkspaceBarNativeFullscreenSettingsTests: XCTestCase {
     private static let builtInUUID = "11111111-1111-4111-8111-111111111111"
     private static let externalUUID = "22222222-2222-4222-8222-222222222222"
 
-    func testDefaultsRoundTrip() throws {
+    func testNativeFullscreenVisibilityValuesRoundTrip() throws {
         XCTAssertFalse(SettingsExport.defaults().workspaceBar.hideInNativeFullscreen)
-
-        let data = try SettingsTOMLCodec.encode(.defaults())
-        let toml = String(decoding: data, as: UTF8.self)
-        XCTAssertTrue(toml.contains("hideInNativeFullscreen = false"))
-
-        let decoded = try SettingsTOMLCodec.decode(data)
-        XCTAssertFalse(decoded.workspaceBar.hideInNativeFullscreen)
-    }
-
-    func testNonDefaultRoundTrip() throws {
-        var export = SettingsExport.defaults()
-        export.workspaceBar.hideInNativeFullscreen = true
-
-        let data = try SettingsTOMLCodec.encode(export)
-        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("hideInNativeFullscreen = true"))
-
-        let decoded = try SettingsTOMLCodec.decode(data)
-        XCTAssertTrue(decoded.workspaceBar.hideInNativeFullscreen)
-    }
-
-    func testMissingKeyRejectsDecode() throws {
-        let toml = String(decoding: try SettingsTOMLCodec.encode(.defaults()), as: UTF8.self)
-        let withoutKey = toml
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.contains("hideInNativeFullscreen") }
-            .joined(separator: "\n")
-
-        XCTAssertThrowsError(try SettingsTOMLCodec.decode(Data(withoutKey.utf8))) { error in
-            guard case let DecodingError.keyNotFound(key, context) = error else {
-                return XCTFail("expected keyNotFound, got \(error)")
-            }
-            XCTAssertEqual(key.stringValue, "hideInNativeFullscreen")
-            XCTAssertEqual(context.codingPath.map(\.stringValue), ["workspaceBar"])
+        for (value, line) in [
+            (false, "hideInNativeFullscreen = false"),
+            (true, "hideInNativeFullscreen = true")
+        ] {
+            var export = SettingsExport.defaults()
+            export.workspaceBar.hideInNativeFullscreen = value
+            let data = try SettingsLuauDocument.initialSource(export)
+            XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(line))
+            let decoded = try SettingsLuauFixture.decode(data)
+            XCTAssertEqual(decoded.workspaceBar.hideInNativeFullscreen, value)
         }
+    }
+
+    func testMissingRequiredWorkspaceBarKeysRejectDecode() throws {
+        try SettingsLuauFixture.assertRequiredFields(["showLabels", "hideInNativeFullscreen"], in: "workspaceBar")
     }
 
     @MainActor
@@ -97,11 +78,12 @@ final class WorkspaceBarNativeFullscreenSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testAutoHideDoesNotReleaseReservedLayoutSpace() {
+    func testNativeFullscreenHiddenBarKeepsReservedLayoutSpace() {
         let settings = makeSettingsStore()
         settings.workspaceBar.enabled = true
         settings.workspaceBar.reserveLayoutSpace = true
         settings.workspaceBar.height = 24
+        settings.workspaceBar.position = .belowMenuBar
         settings.workspaceBar.hideInNativeFullscreen = true
         let controller = WMController(settings: settings)
         let builtIn = makeMonitor(displayId: 71_003, uuid: Self.builtInUUID, name: "Built-in", originX: 0)
@@ -110,8 +92,14 @@ final class WorkspaceBarNativeFullscreenSettingsTests: XCTestCase {
         commitTopology(on: controller, fullscreenDisplayUUID: nil)
         let reservedWorkingBefore = controller.insetWorkingFrame(for: builtIn)
         let reservedFullscreenBefore = controller.fullscreenLayoutFrame(for: builtIn)
-        XCTAssertEqual(reservedWorkingBefore, CGRect(x: 5, y: 5, width: 1_430, height: 831))
-        XCTAssertEqual(reservedFullscreenBefore, CGRect(x: 0, y: 0, width: 1_440, height: 836))
+        var reservedFullscreen = builtIn.visibleFrame
+        reservedFullscreen.size.height -= CGFloat(settings.workspaceBar.height)
+        let clearance = BorderConfig.layoutClearance(
+            enabled: settings.borders.enabled, width: CGFloat(settings.borders.width),
+            scale: controller.backingScaleFactor(for: builtIn)
+        )
+        XCTAssertEqual(reservedWorkingBefore, reservedFullscreen.insetBy(dx: clearance, dy: clearance))
+        XCTAssertEqual(reservedFullscreenBefore, reservedFullscreen)
 
         commitTopology(on: controller, fullscreenDisplayUUID: Self.builtInUUID)
         XCTAssertFalse(controller.isWorkspaceBarVisible(on: builtIn))

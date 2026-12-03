@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ImageIO
@@ -36,7 +36,7 @@ final class OverviewWallpaperCache {
     }
 
     init(captureWallpaper: @escaping (CGRect) -> CGImage? = { frame in
-        guard CGPreflightScreenCaptureAccess() else { return nil }
+        guard ScreenCapturePermissionMonitor.shared.isGranted else { return nil }
         return SkyLight.shared.captureWallpaper(in: frame)
     }) {
         self.captureWallpaper = captureWallpaper
@@ -44,18 +44,30 @@ final class OverviewWallpaperCache {
 
     func image(for displayId: CGDirectDisplayID, maxPixelSize: Int, frame: CGRect? = nil) -> CGImage? {
         let frame = frame ?? CGDisplayBounds(displayId)
-        if !frame.isEmpty, let image = capturedImage(for: displayId, frame: frame, maxPixelSize: maxPixelSize) {
+        if let image = capturedImage(for: displayId, frame: frame, maxPixelSize: maxPixelSize) {
             return image
         }
         return fileImage(for: displayId, maxPixelSize: maxPixelSize)
     }
 
-    private func capturedImage(for displayId: CGDirectDisplayID, frame: CGRect, maxPixelSize: Int) -> CGImage? {
+    func hasCapturedImage(for displayId: CGDirectDisplayID, maxPixelSize: Int, frame: CGRect) -> Bool {
+        guard let capture = capturesByDisplay[displayId], capture.frame == frame else { return false }
+        return capture.thumbnails.keys.contains { $0 >= maxPixelSize }
+    }
+
+    func capturedImage(for displayId: CGDirectDisplayID, frame: CGRect, maxPixelSize: Int) -> CGImage? {
+        guard !frame.isEmpty else { return nil }
         if capturesByDisplay[displayId]?.frame != frame {
             capturesByDisplay[displayId] = Capture(frame: frame)
         }
         guard let capture = capturesByDisplay[displayId] else { return nil }
         if let thumbnail = capture.thumbnails[maxPixelSize] { return thumbnail }
+        if let source = capture.thumbnails.filter({ $0.key > maxPixelSize }).min(by: { $0.key < $1.key })?.value,
+           let thumbnail = Self.thumbnail(source, maxPixelSize: maxPixelSize)
+        {
+            capture.thumbnails[maxPixelSize] = thumbnail
+            return thumbnail
+        }
         guard !capture.unavailable else { return nil }
         guard let image = captureWallpaper(frame),
               image.width >= Int(ceil(frame.width)), image.height >= Int(ceil(frame.height)),

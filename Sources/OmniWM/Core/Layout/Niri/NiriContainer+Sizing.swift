@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
 extension NiriContainer {
+    func cachedPrimarySpan(orientation: Monitor.Orientation) -> CGFloat {
+        orientation == .horizontal ? cachedWidth : cachedHeight
+    }
+
+    func setCachedPrimarySpan(_ span: CGFloat, orientation: Monitor.Orientation) {
+        if orientation == .horizontal { cachedWidth = span } else { cachedHeight = span }
+    }
+
+    func hasPrimarySpanAnimation(orientation: Monitor.Orientation) -> Bool {
+        orientation == .horizontal ? hasWidthAnimationRunning : hasHeightAnimationRunning
+    }
+
     func applyWindowWidth(
         _ window: NiriWindow,
         projectedWindows: [NiriWindow],
@@ -102,6 +114,9 @@ extension NiriContainer {
         workingAreaHeight: CGFloat,
         gaps: CGFloat
     ) -> CGFloat {
+        if let targetHeight {
+            return targetHeight
+        }
         if cachedHeight <= 0 {
             resolveAndCacheHeight(workingAreaHeight: workingAreaHeight, gaps: gaps)
         }

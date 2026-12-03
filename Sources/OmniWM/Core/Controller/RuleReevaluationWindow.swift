@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -12,9 +12,19 @@ struct RuleReevaluationWindow {
     let evaluation: WMController.WindowDecisionEvaluation
     let ruleEffects: ManagedWindowRuleEffects
     let admissionHints: ManagedWindowAdmissionHints
-    let mode: TrackedWindowMode
+    let admission: WindowAdmission
     let placementOrigin: WorkspacePlacementOrigin
+    let scratchpadRelease: ScratchpadMemberRelease?
     let createPlacementContext: WindowCreatePlacementContext?
+    let scratchpadAdmission: ScratchpadAdmission?
+
+    var mode: TrackedWindowMode {
+        admission.mode
+    }
+
+    var replacementMode: TrackedWindowMode {
+        scratchpadAdmission?.replacementMode(for: admission) ?? mode
+    }
 
     func admissionMetadata(workspaceId: WorkspaceDescriptor.ID) -> ManagedReplacementMetadata {
         let parentWindowId = self.evaluation.facts.windowServer.flatMap { $0.parentId == 0 ? nil : $0.parentId }

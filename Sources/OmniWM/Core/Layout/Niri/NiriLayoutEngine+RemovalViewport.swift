@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -8,7 +8,8 @@ import QuartzCore
 extension NiriLayoutEngine {
     func correctViewportAfterColumnRemoval(
         context: NiriInteractionContext,
-        state: inout ViewportState
+        state: inout ViewportState,
+        preservesCenteredView: Bool = false
     ) -> Bool {
         let cols = columns(in: context.workspaceId)
         guard !cols.isEmpty else { return false }
@@ -16,133 +17,50 @@ extension NiriLayoutEngine {
         let monitor = monitorForWorkspace(context.workspaceId)
         resolvePrimaryContainerSpans(
             in: context.workspaceId,
-            workingFrame: context.workingFrame,
-            gaps: context.gaps,
-            orientation: context.orientation
+            workingFrame: context.workingFrame, gaps: context.gaps,
+            orientation: context.orientation, motion: context.motion
         )
         let sizeKeyPath = context.orientation.settledSpanKeyPath
-        let viewportSpan: CGFloat = switch context.orientation {
-        case .horizontal: context.workingFrame.width
-        case .vertical: context.workingFrame.height
-        }
-
         let activeIdx = state.activeColumnIndex.clamped(to: 0 ... (cols.count - 1))
         state.activeColumnIndex = activeIdx
         let activePosition = state.containerPosition(
-            at: activeIdx,
-            containers: cols,
-            gap: context.gaps,
-            sizeKeyPath: sizeKeyPath
+            at: activeIdx, containers: cols, gap: context.gaps, sizeKeyPath: sizeKeyPath
         )
-        let viewStart = activePosition + state.viewOffset
         let settings = effectiveSettings(in: context.workspaceId)
-        let scale = displayScale(in: context.workspaceId)
-        let viewport = RemovalViewport(
-            columns: cols, activeIndex: activeIdx, activePosition: activePosition,
-            viewStart: viewStart, span: viewportSpan, scale: scale, viewFrame: monitor?.frame
+        let bounds = state.preservesGestureOffset ? NiriViewportGeometry(
+            gap: context.gaps, viewportSpan: context.primarySpan, orientation: context.orientation,
+            edgeOverscroll: settings.edgeOverscroll
+        ).overscrollBounds(columns: cols, using: sizeKeyPath) : nil
+        let viewStart = activePosition + state.viewOffset
+        let settle = NiriViewportSettle(
+            activePosition: activePosition, viewStart: viewStart, viewportSpan: context.primarySpan, gap: context.gaps,
+            centerMode: settings.centerFocusedColumn, keepsStripEndsOnScreen: policies.keepsStripEndsOnScreen,
+            preservesCenteredView: preservesCenteredView
         )
-        if settings.centerFocusedColumn == .always
-            || (cols.count == 1 && settings.alwaysCenterSingleColumn)
-        {
-            return centerRemovalViewport(
-                viewport, context: context, state: &state,
-                centerMode: settings.centerFocusedColumn, centerSingle: settings.alwaysCenterSingleColumn
-            )
-        }
-        return fitRemovalViewport(viewport, context: context, state: &state, centerMode: settings.centerFocusedColumn)
-    }
-
-    private struct RemovalViewport {
-        let columns: [NiriContainer]
-        let activeIndex: Int
-        let activePosition: CGFloat
-        let viewStart: CGFloat
-        let span: CGFloat
-        let scale: CGFloat
-        let viewFrame: CGRect?
-    }
-
-    private func centerRemovalViewport(
-        _ viewport: RemovalViewport, context: NiriInteractionContext, state: inout ViewportState,
-        centerMode: CenterFocusedColumn, centerSingle: Bool
-    ) -> Bool {
-        let targetOffset = state.computeVisibleOffset(
-            containerIndex: viewport.activeIndex,
-            containers: viewport.columns,
-            context: context,
-            currentViewStart: viewport.viewStart,
-            centerMode: centerMode,
-            alwaysCenterSingleColumn: centerSingle,
-            scale: viewport.scale,
-            viewFrame: viewport.viewFrame
+        let scale = bounds == nil ? displayScale(in: context.workspaceId) : 2.0
+        let offset = settle.correction(
+            overscrollBounds: bounds,
+            centersStrip: centresWholeStrip(cols, context: context),
+            stripSpan: { state.totalSpan(containers: cols, gap: context.gaps, sizeKeyPath: sizeKeyPath) },
+            adjacentPairOverflows: {
+                let activeSpan = cols[activeIdx][keyPath: sizeKeyPath]
+                return activeIdx > 0 && cols[activeIdx - 1][keyPath: sizeKeyPath] + activeSpan + context.gaps * 3
+                    > context.primarySpan
+                    || activeIdx + 1 < cols.count && activeSpan + cols[activeIdx + 1][keyPath: sizeKeyPath] + context
+                    .gaps * 3
+                    > context.primarySpan
+            },
+            visibleOffset: { proposedStart, mode, usesEdges in
+                state.computeVisibleOffset(
+                    containerIndex: activeIdx, containers: cols, context: context, currentViewStart: proposedStart,
+                    centerMode: mode, alwaysCenterSingleColumn: usesEdges && settings.alwaysCenterSingleColumn,
+                    edges: usesEdges ? viewportEdgeRules(in: context.workspaceId) : .init(),
+                    scale: scale, viewFrame: monitor?.frame
+                )
+            }
         )
-        let targetStart = viewport.activePosition + targetOffset
-        guard abs(targetStart - viewport.viewStart) > 0.5 else { return false }
-        state.animateToOffset(targetOffset, motion: context.motion, scale: viewport.scale)
+        guard let offset else { return false }
+        state.animateToOffset(offset, motion: context.motion, scale: scale)
         return true
-    }
-
-    private func fitRemovalViewport(
-        _ viewport: RemovalViewport, context: NiriInteractionContext, state: inout ViewportState,
-        centerMode: CenterFocusedColumn
-    ) -> Bool {
-        let totalSpan = state.totalSpan(
-            containers: viewport.columns,
-            gap: context.gaps,
-            sizeKeyPath: context.orientation.settledSpanKeyPath
-        )
-        let contentEdge = totalSpan - viewport.span + context.gaps
-        let clampedStart = viewport.viewStart.clamped(to: min(-context.gaps, contentEdge) ... max(
-            -context.gaps,
-            contentEdge
-        ))
-        guard abs(clampedStart - viewport.viewStart) > 0.5 else { return false }
-
-        if centerMode == .onOverflow, preservesCenteredOverflow(viewport, context: context, state: state) {
-            return false
-        }
-
-        let fittedOffset = state.computeVisibleOffset(
-            containerIndex: viewport.activeIndex,
-            containers: viewport.columns,
-            context: context,
-            currentViewStart: clampedStart,
-            centerMode: .never,
-            scale: viewport.scale,
-            viewFrame: viewport.viewFrame
-        )
-        let fittedStart = viewport.activePosition + fittedOffset
-        guard abs(fittedStart - viewport.viewStart) > 0.5 else { return false }
-        state.animateToOffset(
-            fittedOffset,
-            motion: context.motion,
-            scale: viewport.scale
-        )
-        return true
-    }
-
-    private func preservesCenteredOverflow(
-        _ viewport: RemovalViewport, context: NiriInteractionContext, state: ViewportState
-    ) -> Bool {
-        let centeredOffset = state.computeVisibleOffset(
-            containerIndex: viewport.activeIndex,
-            containers: viewport.columns,
-            context: context,
-            currentViewStart: viewport.viewStart,
-            centerMode: .always,
-            scale: viewport.scale,
-            viewFrame: viewport.viewFrame
-        )
-        let centeredStart = viewport.activePosition + centeredOffset
-        let activeSpan = viewport.columns[viewport.activeIndex][keyPath: context.orientation.settledSpanKeyPath]
-        let previousPairOverflows = viewport.activeIndex > 0
-            && viewport
-            .columns[viewport.activeIndex - 1][keyPath: context.orientation.settledSpanKeyPath] + activeSpan +
-            context.gaps * 3 > viewport.span
-        let nextPairOverflows = viewport.activeIndex + 1 < viewport.columns.count
-            && activeSpan + viewport
-            .columns[viewport.activeIndex + 1][keyPath: context.orientation.settledSpanKeyPath] + context
-            .gaps * 3 > viewport.span
-        return (previousPairOverflows || nextPairOverflows) && abs(centeredStart - viewport.viewStart) <= 0.5
     }
 }

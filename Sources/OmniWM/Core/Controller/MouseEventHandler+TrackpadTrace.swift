@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -8,11 +8,11 @@ extension MouseEventHandler {
         let locked = state.lockedGestureContext?.contactSession
         let retained = senderId.flatMap { state.consumedTrackpadSessions[$0] }
         return TrackpadScrollTrace.GestureState(
-            phase: state.gesturePhase,
+            phase: tapInputs.gesturePhase,
             mode: state.activeGestureMode,
             suppressStart: state.suppressGestureStartUntilAllTouchesLift,
-            consumeUntilLift: state.consumeTrackpadScrollUntilAllTouchesLift,
-            suppressMomentum: state.suppressTrackpadMomentumScroll,
+            consumeUntilLift: tapInputs.consumeTrackpadScrollUntilAllTouchesLift,
+            suppressMomentum: tapInputs.suppressTrackpadMomentumScroll,
             generation: state.contactSessions.generation,
             lockedContact: locked,
             lockedCurrentSession: currentTrackpadSession(for: locked),

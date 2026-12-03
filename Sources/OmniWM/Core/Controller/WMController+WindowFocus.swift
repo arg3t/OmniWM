@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -9,8 +9,8 @@ extension WMController {
         lockScreenObserver.isFrontmostAppLockScreen()
     }
 
-    func isPointInOwnWindow(_ point: CGPoint) -> Bool {
-        ownedWindowRegistry.contains(point: point)
+    func isPointInOwnWindow(_ point: CGPoint, excludingWindow: NSWindow? = nil) -> Bool {
+        ownedWindowRegistry.contains(point: point, excludingWindow: excludingWindow)
     }
 
     var hasFrontmostOwnedWindow: Bool {
@@ -19,6 +19,11 @@ extension WMController {
 
     var hasVisibleOwnedWindow: Bool {
         ownedWindowRegistry.hasVisibleWindow
+    }
+
+    func releaseStaleOwnedSurfaceFocus() {
+        guard workspaceManager.nativeFocusOwner == .ownedSurface, !hasVisibleOwnedWindow else { return }
+        workspaceManager.clearNativeFocusOwner()
     }
 
     func isOwnedWindow(windowNumber: Int) -> Bool {
@@ -61,20 +66,32 @@ extension WMController {
     }
 
     @discardableResult
+    func performWindowFronting(_ entry: borrowing WindowState) -> Bool {
+        if let axRef = entry.axRef {
+            return performWindowFronting(pid: entry.pid, windowId: entry.windowId, axRef: axRef)
+        }
+        guard canFocusWindow(pid: entry.pid, windowId: entry.windowId) else { return false }
+        return shellAppWindowManager.focus(entry.token)
+    }
+
+    @discardableResult
     func performWindowFronting(
         pid: pid_t,
         windowId: Int,
-        axRef: AXWindowRef,
-        raisesWindow: Bool = true
+        axRef: AXWindowRef
     ) -> Bool {
         guard canFocusWindow(pid: pid, windowId: windowId) else { return false }
         MainThreadAXSpanTrace.measure(.fronting, pid: pid, windowId: windowId) {
-            windowFocusOperations.activateApp(pid)
             windowFocusOperations.focusSpecificWindow(pid, UInt32(windowId), axRef.element)
-            if raisesWindow {
-                windowFocusOperations.raiseWindow(axRef.element)
-            }
+            windowFocusOperations.raiseWindow(axRef.element)
         }
+        return true
+    }
+
+    @discardableResult
+    func submitWindowFocus(pid: pid_t, windowId: Int, axRef: AXWindowRef) -> Bool {
+        guard canFocusWindow(pid: pid, windowId: windowId) else { return false }
+        windowFocusOperations.submitFocusSpecificWindow(pid, UInt32(windowId), axRef.element)
         return true
     }
 
@@ -90,10 +107,12 @@ extension WMController {
     }
 
     func performWindowOrdering(windowId: Int) {
-        if let entry = workspaceManager.entry(forWindowId: windowId),
-           workspaceManager.isWindowSuppressedByMacOS(entry.token)
-        {
-            return
+        if let entry = workspaceManager.entry(forWindowId: windowId) {
+            guard !workspaceManager.isWindowSuppressedByMacOS(entry.token) else { return }
+            if entry.axRef == nil {
+                _ = shellAppWindowManager.orderFront(entry.token)
+                return
+            }
         }
         windowFocusOperations.orderWindow(UInt32(windowId))
     }

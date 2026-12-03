@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 
 extension MouseEventHandler {
     var isTrackpadSwipeSessionActive: Bool {
-        state.gesturePhase != .idle
+        tapInputs.gesturePhase != .idle
     }
 
     var isViewportGestureActive: Bool {
-        switch state.gesturePhase {
+        switch tapInputs.gesturePhase {
         case .idle:
             false
         case .armed:
@@ -22,6 +22,10 @@ extension MouseEventHandler {
 
     var isInteractiveGestureActive: Bool {
         state.isMoving || state.isResizing || isViewportGestureActive
+            || state.nativeTitleBarDrag?.dwindleResizeWorkspaceId != nil
+            || state.nativeTitleBarDrag?.dwindleLiveDrag == true
+            || liveDragSession?.carriedWindow?.layout == .dwindle
+            || isLiveColumnDragActive
     }
 
     func handleExpiredViewportGesture(
@@ -41,7 +45,7 @@ extension MouseEventHandler {
         sessionID: AnimationDriver.GestureSessionID,
         disposition: ViewportGestureTerminationDisposition
     ) -> Bool {
-        guard state.gesturePhase == .committed,
+        guard tapInputs.gesturePhase == .committed,
               state.lockedGestureContext?.workspaceId == workspaceId,
               state.activeGestureMode == .columnScroll,
               state.viewportGestureSessionID == sessionID
@@ -61,8 +65,8 @@ extension MouseEventHandler {
         }
         if disposition != .viewportAlreadySettled {
             state.suppressGestureStartUntilAllTouchesLift = true
-            state.consumeTrackpadScrollUntilAllTouchesLift = true
-            state.suppressTrackpadMomentumScroll = true
+            tapInputs.consumeTrackpadScrollUntilAllTouchesLift = true
+            tapInputs.suppressTrackpadMomentumScroll = true
         }
         resetGestureState(settleViewportGesture: false)
         return true
@@ -96,12 +100,27 @@ extension MouseEventHandler {
 
     func cancelActiveMouseInteraction() {
         guard let controller else { return }
+        cancelLiveCrossDisplayMove()
+        cancelLiveDwindleTabPull()
+        cancelLiveDwindleDrag()
+        cancelLiveColumnDrag()
         let wasActive = state.isMoving || state.isResizing
 
         if state.isMoving {
-            controller.niriEngine?.interactiveMoveCancel()
-            controller.dwindleEngine?.interactiveMoveCancel()
+            let restoredWorkspace: WorkspaceDescriptor.ID?
+            if state.moveLayout == .dwindle, let engine = controller.dwindleEngine,
+               let wsId = engine.liveMoveWorkspaceId
+            {
+                restoredWorkspace = controller.workspaceManager.withEngineMutationScope(in: wsId, source: .mouse) {
+                    engine.liveMoveCancel(at: controller.animationClock.now())
+                }
+            } else {
+                restoredWorkspace = controller.niriEngine?.interactiveMove?.workspaceId ?? state.lockedGestureContext?
+                    .workspaceId
+                controller.niriEngine?.interactiveMoveCancel()
+            }
             clearMoveInteractionState()
+            restoreManagedMove(in: restoredWorkspace)
         }
 
         if state.isResizing {
@@ -116,16 +135,20 @@ extension MouseEventHandler {
     }
 
     func recoverAfterTapDisable() {
+        cancelScriptGeometryPress()
         cancelActiveMouseInteraction()
         let pressedButtons = pressedMouseButtonsProvider()
         if pressedButtons & MouseButton.left.pressedMask == 0 {
             finishNativeTitleBarDragIfNeeded(button: .left)
         }
-        if let button = state.capturedInteractionButton, pressedButtons & button.pressedMask == 0 {
-            state.capturedInteractionButton = nil
+        if let button = tapInputs.capturedInteractionButton, pressedButtons & button.pressedMask == 0 {
+            tapInputs.capturedInteractionButton = nil
         }
-        if let button = state.capturedOverviewButton, pressedButtons & (1 << Int(button)) == 0 {
-            state.capturedOverviewButton = nil
+        if let button = state.parkingEdgePressButton, pressedButtons & button.pressedMask == 0 {
+            state.parkingEdgePressButton = nil
+        }
+        if let button = tapInputs.capturedOtherMouseButton, pressedButtons & (1 << Int(button)) == 0 {
+            tapInputs.capturedOtherMouseButton = nil
         }
     }
 
@@ -137,11 +160,16 @@ extension MouseEventHandler {
         }
     }
 
-    private func finishDwindleResize() {
+    func finishDwindleResize() {
         guard let controller, let engine = controller.dwindleEngine else { return }
-        let workspaceId = engine.interactiveResize?.workspaceId
-        guard engine.interactiveResizeEnd(), let workspaceId else { return }
-        controller.workspaceManager.recordLayoutOperation(.splitRatioChanged, in: workspaceId, source: .mouse)
+        guard let workspaceId = engine.interactiveResize?.workspaceId else { return }
+        guard engine.interactiveResize?.didChange == true else {
+            engine.clearInteractiveResize()
+            return
+        }
+        controller.workspaceManager.recordLayoutOperation(.splitRatioChanged, in: workspaceId, source: .mouse) {
+            _ = engine.interactiveResizeEnd()
+        }
         if controller.hasStartedServices {
             controller.layoutRefreshController.requestImmediateRelayout(reason: .interactiveGesture)
         }
@@ -164,8 +192,13 @@ extension MouseEventHandler {
                 gaps: geometry.innerGap
             )
         }
+        settleNiriResize(resizedToken, in: workspaceId)
+    }
+
+    func settleNiriResize(_ token: WindowToken, in workspaceId: WorkspaceDescriptor.ID) {
+        guard let controller else { return }
         controller.workspaceManager.recordLayoutOperation(
-            .interactiveResizeEnded(token: resizedToken),
+            .interactiveResizeEnded(token: token),
             in: workspaceId,
             source: .mouse
         )
@@ -201,7 +234,6 @@ extension MouseEventHandler {
     }
 
     func clearMoveInteractionState() {
-        state.dragGhostController?.endDrag()
         state.isMoving = false
         state.moveLayout = nil
         state.activeInteractionSource = nil
@@ -216,9 +248,10 @@ extension MouseEventHandler {
 
     func completeActiveMove(at location: CGPoint) {
         if state.moveLayout == .dwindle {
-            finishDwindleMove()
+            finishDwindleMove(at: location)
         } else {
-            finishNiriMove(at: location)
+            endCarriedWindowMove(at: location)
+            return
         }
         clearMoveInteractionState()
         NSCursor.arrow.set()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 import OmniWMIPC
@@ -19,7 +19,7 @@ final class IPCCaptureContractTests: XCTestCase {
             let data = try IPCWire.makeEncoder().encode(request)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 
-            XCTAssertEqual(object["version"] as? Int, 17)
+            XCTAssertEqual(object["version"] as? Int, OmniWMIPCProtocol.version)
             XCTAssertEqual(object["kind"] as? String, "capture")
             XCTAssertEqual(object["payload"] as? [String: String], expectedPayload)
             XCTAssertEqual(try IPCWire.makeDecoder().decode(IPCRequest.self, from: data), request)
@@ -92,9 +92,21 @@ final class IPCCaptureContractTests: XCTestCase {
             ruleActions: [],
             workspaceActions: [],
             windowActions: [],
+            windowMarkActions: [],
+            windowGatherActions: [],
+            dwindleActions: [],
+            shellActions: [],
             subscriptions: []
         )
-        let commands = IPCCommandsQueryResult(commands: [], workspaceActions: [], windowActions: [])
+        let commands = IPCCommandsQueryResult(
+            commands: [],
+            workspaceActions: [],
+            windowActions: [],
+            windowMarkActions: [],
+            windowGatherActions: [],
+            dwindleActions: [],
+            shellActions: []
+        )
         let encoder = IPCWire.makeEncoder()
         let capabilitiesObject = try XCTUnwrap(
             JSONSerialization.jsonObject(with: encoder.encode(capabilities)) as? [String: Any]

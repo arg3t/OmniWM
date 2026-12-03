@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import Carbon
 import Observation
-import SwiftUI
 
 private enum CommandPaletteFocusSignal {
     static let name = Notification.Name("OmniWM.CommandPalette.FocusChanged")
@@ -37,6 +36,8 @@ private func commandPaletteFocusedWindowChangedCallback(
 final class CommandPaletteActionExecutor {
     private enum CommandFailure {
         case targetUnavailable
+        case scriptCommandUnavailable
+        case renameNeedsConfiguredWorkspace
         case focusNotRestored
         case focusTimedOut
         case focusInterrupted
@@ -46,6 +47,10 @@ final class CommandPaletteActionExecutor {
             switch self {
             case .targetUnavailable:
                 String(localized: "The original app is no longer available.")
+            case .scriptCommandUnavailable:
+                String(localized: "This script command is no longer available.")
+            case .renameNeedsConfiguredWorkspace:
+                String(localized: "Only configured workspaces can be renamed.")
             case .focusNotRestored:
                 String(localized: "The original app could not be focused.")
             case .focusTimedOut:
@@ -67,6 +72,8 @@ final class CommandPaletteActionExecutor {
                 case .staleWindowId,
                      .notFound:
                     String(localized: "The target window is no longer available.")
+                case .attachedWindow:
+                    "Attached windows stay floating and follow their parent."
                 case .workspaceAssignmentConflict,
                      .workspaceStateConflict,
                      .windowActionFailed,
@@ -89,7 +96,7 @@ final class CommandPaletteActionExecutor {
         let generation: UInt64
     }
 
-    private let environment: CommandPaletteEnvironment
+    let environment: CommandPaletteEnvironment
     private let focusSession: CommandPaletteFocusSession
     private var pendingAction: PendingFocusAction?
     private var activationObserver: NSObjectProtocol?
@@ -113,18 +120,28 @@ final class CommandPaletteActionExecutor {
     enum Action {
         case navigateWindow(WMController, WindowHandle)
         case summonWindowRight(WMController, WindowHandle, CommandPaletteSummonAnchor)
+        case summonMarkedWindowRight(WMController, WindowHandle, CommandPaletteSummonAnchor?)
+        case moveWindowToWorkspace(WMController, WindowHandle, WorkspaceDescriptor.ID)
         case pressMenu(CommandPaletteFocusTarget, AXUIElement)
         case copyClipboard(WMController, UUID)
         case pasteClipboard(WMController, UUID, CommandPaletteClipboardPasteTarget?, Bool)
         case command(WMController, HotkeyCommand, CommandPaletteFocusTarget?)
         case openApplication(WMController, LauncherApplicationResult, String)
+        case launchEntry(WMController, LauncherEntry, String)
         case openFile(WMController, LauncherFileResult, String)
         case revealApplication(URL)
         case revealFile(URL)
     }
 
-    func perform(_ action: Action) {
+    @discardableResult
+    func perform(_ action: Action) -> WindowSummonRightOutcome? {
         switch action {
+        case let .summonMarkedWindowRight(wmController, handle, anchor):
+            return environment.summonWindowRightOutcome(wmController, handle, anchor)
+        case let .moveWindowToWorkspace(wmController, handle, workspaceId):
+            return environment.moveWindowToWorkspace(wmController, handle, workspaceId)
+                ? .movedToWorkspace
+                : .moveFailed
         case let .navigateWindow(wmController, handle):
             environment.navigateToWindow(wmController, handle)
         case let .summonWindowRight(wmController, handle, summonAnchor):
@@ -147,39 +164,14 @@ final class CommandPaletteActionExecutor {
             pasteClipboard(wmController, id: id, target: target, withoutFormatting: withoutFormatting)
         case let .command(wmController, command, target):
             performCommand(command, controller: wmController, target: target)
-        case let .openApplication(wmController, item, query):
-            if let pid = environment.runningApplicationForResult(item),
-               let handle = environment.mostRecentWindowForPID(wmController, pid),
-               environment.navigateToApplicationWindow(wmController, handle)
-            {
-                environment.recordLauncherLaunch(wmController, item.id, query, item.displayName)
-                return
-            }
-            environment.openApplication(item.bundleURL) { [weak self] failure in
-                self?.completeLauncherOpen(failure, wmController, item.id, query, item.displayName)
-            }
-        case let .openFile(wmController, item, query):
-            environment.openFile(item.fileURL) { [weak self] failure in
-                self?.completeLauncherOpen(failure, wmController, item.id, query, item.displayName)
-            }
-        case let .revealApplication(url),
-             let .revealFile(url):
-            environment.revealInFinder(url)
+        case .openApplication,
+             .launchEntry,
+             .openFile,
+             .revealApplication,
+             .revealFile:
+            performLauncherAction(action)
         }
-    }
-
-    private func completeLauncherOpen(
-        _ failure: String?,
-        _ wmController: WMController,
-        _ targetID: String,
-        _ query: String,
-        _ displayName: String
-    ) {
-        if let failure {
-            environment.presentCommandFailure(failure)
-        } else {
-            environment.recordLauncherLaunch(wmController, targetID, query, displayName)
-        }
+        return nil
     }
 
     private func pasteClipboard(
@@ -202,7 +194,7 @@ final class CommandPaletteActionExecutor {
                   let target,
                   !environment.isLockScreenActive(wmController),
                   environment.isAccessibilityTrusted(),
-                  !environment.isSecureInputActive()
+                  !(environment.isSecureInputActive() && wmController.settings.pausePalettePasteDuringSecureInput)
             else {
                 return
             }
@@ -257,7 +249,7 @@ extension CommandPaletteActionExecutor {
               target.app.processIdentifier != environment.ownProcessIdentifier()
         else {
             cancelPendingCommand()
-            reportCommandResult(environment.performCommand(controller, command))
+            reportCommandResult(environment.performCommand(controller, command), for: command)
             return
         }
         beginFocusedAction(
@@ -453,11 +445,11 @@ extension CommandPaletteActionExecutor {
         cancelPendingCommand()
         switch pendingAction.action {
         case let .command(controller, command):
-            reportCommandResult(environment.performCommand(controller, command))
+            reportCommandResult(environment.performCommand(controller, command), for: command)
         case let .paste(controller):
             guard !environment.isLockScreenActive(controller),
                   environment.isAccessibilityTrusted(),
-                  !environment.isSecureInputActive()
+                  !(environment.isSecureInputActive() && controller.settings.pausePalettePasteDuringSecureInput)
             else {
                 return
             }
@@ -465,9 +457,21 @@ extension CommandPaletteActionExecutor {
         }
     }
 
-    private func reportCommandResult(_ result: ExternalCommandResult) {
-        guard result != .executed, result != .noChange else { return }
-        reportCommandFailure(.execution(result))
+    private func reportCommandResult(_ result: ExternalCommandResult, for command: HotkeyCommand) {
+        switch (result, command) {
+        case (.executed, _),
+             (.noChange, _),
+             (.notFound, .workspace),
+             (.notFound, .monitorFocus),
+             (.workspaceStateConflict, .workspace(.moveToSlot)):
+            return
+        case (.notFound, .configFunction):
+            reportCommandFailure(.scriptCommandUnavailable)
+        case (.notFound, .renameWorkspace):
+            reportCommandFailure(.renameNeedsConfiguredWorkspace)
+        default:
+            reportCommandFailure(.execution(result))
+        }
     }
 
     private func reportCommandFailure(_ failure: CommandFailure) {

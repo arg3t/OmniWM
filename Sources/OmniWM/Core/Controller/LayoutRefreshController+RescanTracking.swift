@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -16,9 +16,7 @@ extension LayoutRefreshController {
         let candidate = window.candidate
         let winId = window.identity.token.windowId
         let token = window.identity.token
-        let existingEntry = window.identity.existingEntry
         let shouldPreservePreFullscreenState = window.decision.shouldPreservePreFullscreenState
-        let refreshedEntry = admission.refreshedEntry
         let admissionHints = admission.assignment.admissionHints
         guard admittedToken == token else {
             progress.seenKeys.insert(admittedToken)
@@ -36,10 +34,9 @@ extension LayoutRefreshController {
             candidate.enumeratedWindow.decisionEvidence.sizeConstraints,
             for: admittedToken
         )
-        if refreshedEntry != nil {
+        if window.identity.isTracked {
             _ = controller.workspaceManager.updateAdmissionHints(admissionHints, for: admittedToken)
-        }
-        if existingEntry == nil {
+        } else {
             controller.axEventHandler.discardCreatePlacementContext(for: winId)
         }
         if let windowId = UInt32(exactly: winId) {
@@ -47,6 +44,13 @@ extension LayoutRefreshController {
                 windowId: windowId
             )
         }
+
+        controller.axEventHandler.applyObservedWindowOrdering(
+            candidate.windowServerInfo,
+            token: admittedToken,
+            appFullscreen: window.decision.appFullscreen,
+            requestRefresh: false
+        )
 
         if shouldPreservePreFullscreenState {
             _ = controller.reconcileScratchpadMemberAfterNativeFullscreenExit(admittedToken)
@@ -65,7 +69,8 @@ extension LayoutRefreshController {
         context: FullRescanMutationContext
     ) {
         let controller = context.controller
-        guard controller.workspaceManager.entry(for: admittedToken)?.observedState.isMinimized != true else {
+        guard controller.workspaceManager.withEntry(admittedToken, { $0.observedState.isNativeSuppressed }) != true
+        else {
             return
         }
         let candidate = window.candidate
@@ -77,14 +82,14 @@ extension LayoutRefreshController {
                 to: trackedMode,
                 preferredMonitor: controller.workspaceManager.monitor(for: wsForWindow),
                 applyFloatingFrame: false,
-                observedFrame: candidate.capturedFrame,
+                observedFrame: candidate.capturedAppKitFrame,
                 allowLiveFrameFallback: false
             )
         } else if trackedMode == .floating {
             controller.seedFloatingGeometryIfNeeded(
                 for: admittedToken,
                 preferredMonitor: controller.workspaceManager.monitor(for: wsForWindow),
-                observedFrame: candidate.capturedFrame,
+                observedFrame: candidate.capturedAppKitFrame,
                 allowLiveFrameFallback: false
             )
         }

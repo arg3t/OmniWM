@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import CoreGraphics
@@ -76,7 +76,7 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
         )
         XCTAssertEqual(
             fixture.recorder.operations,
-            ["activate:\(target.pid)", "focus:\(target.pid):\(target.windowId)", "raise"]
+            ["focus:\(target.pid):\(target.windowId)", "raise"]
         )
     }
 
@@ -111,7 +111,7 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
         assertNoAutomaticRecovery(fixture)
     }
 
-    func testClosingExternalTargetClearsExactIdentityWithoutRecovery() throws {
+    func testClosingExternalTargetClearsExactIdentityWithoutRecovery() async throws {
         let fixture = try makeFixture(prefix: "OmniWMForeignTransientProvisionalCloseTests")
         let popupToken = WindowToken(pid: 559_003, windowId: 559_203)
 
@@ -124,13 +124,14 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
         fixture.controller.axEventHandler.handleCGSEvent(
             .closed(windowId: UInt32(popupToken.windowId))
         )
+        await fixture.controller.axEventHandler.lifecycleQueries.task?.value
 
         XCTAssertTrue(fixture.controller.workspaceManager.nativeFocusOwner.isExternal)
         XCTAssertNil(fixture.controller.workspaceManager.externalFocusToken)
         assertNoAutomaticRecovery(fixture)
     }
 
-    func testClosingOlderOverlappingTargetPreservesCurrentTargetSuppression() throws {
+    func testClosingOlderOverlappingTargetPreservesCurrentTargetSuppression() async throws {
         let fixture = try makeFixture(prefix: "OmniWMForeignTransientOverlappingTargetTests")
         let olderPopupToken = WindowToken(pid: 559_005, windowId: 559_205)
         let currentPopupToken = WindowToken(pid: 559_005, windowId: 559_206)
@@ -150,6 +151,7 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
         fixture.controller.axEventHandler.handleCGSEvent(
             .closed(windowId: UInt32(olderPopupToken.windowId))
         )
+        await fixture.controller.axEventHandler.lifecycleQueries.task?.value
         fixture.controller.ensureFocusedTokenValid(in: fixture.workspaceId)
 
         XCTAssertTrue(fixture.controller.workspaceManager.nativeFocusOwner.isExternal)
@@ -236,6 +238,31 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
             ownerToken
         )
         XCTAssertTrue(fixture.controller.shouldSuppressManagedFocusRecovery)
+    }
+
+    func testNativeFullscreenDeactivationPreservesTheDestinationFocusRequest() throws {
+        let fixture = try makeFixture(prefix: "OmniWMFullscreenDeactivationTests")
+        let controller = fixture.controller
+        let manager = controller.workspaceManager
+        let fullscreen = fixture.mainToken
+        XCTAssertTrue(manager.markNativeFullscreenSuspended(fullscreen))
+        let destination = try XCTUnwrap(manager.workspaceId(for: "2", createIfMissing: true))
+        let target = WindowToken(pid: fullscreen.pid + 1, windowId: fullscreen.windowId + 1)
+        _ = WindowAdmissionTestSupport.track(target, in: destination, controller: controller)
+        _ = manager.focusWorkspace(id: destination)
+        let request = try XCTUnwrap(controller.focusWindow(target))
+        XCTAssertEqual(manager.activeNativeFullscreenFocusOwnerToken, fullscreen)
+        XCTAssertEqual(manager.pendingFocusedToken, target)
+
+        controller.eventInterpreter.handleIntakeEvent(
+            .init(seq: manager.worldSeq, event: .application(.deactivated(pid: fullscreen.pid)))
+        )
+
+        XCTAssertEqual(manager.nativeFocusOwner, .none)
+        XCTAssertTrue(
+            manager.pendingManagedFocusMatches(token: target, workspaceId: destination, requestId: request.requestId)
+        )
+        XCTAssertEqual(controller.intentLedger.activeManagedRequest?.requestId, request.requestId)
     }
 
     func testUnrelatedNativeFullscreenTransitionDoesNotSuppressManagedBorder() throws {
@@ -341,7 +368,6 @@ final class ForeignTransientFocusRecoveryTests: XCTestCase {
         XCTAssertEqual(
             fixture.recorder.operations,
             [
-                "activate:\(replacementToken.pid)",
                 "focus:\(replacementToken.pid):\(replacementToken.windowId)",
                 "raise"
             ]

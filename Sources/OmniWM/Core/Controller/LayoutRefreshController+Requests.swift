@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -60,7 +60,7 @@ extension LayoutRefreshController {
         )
     }
 
-    func renderInteractiveResize(for workspaceId: WorkspaceDescriptor.ID) {
+    func renderInteractiveResize(for workspaceId: WorkspaceDescriptor.ID, isInteractiveMove: Bool = false) {
         guard let controller,
               let engine = controller.niriEngine,
               let monitor = controller.workspaceManager.monitor(for: workspaceId)
@@ -70,7 +70,8 @@ extension LayoutRefreshController {
             state: controller.workspaceManager.niriViewportState(for: workspaceId),
             engine: engine,
             monitor: monitor,
-            animationTime: nil
+            animationTime: nil,
+            isInteractiveMove: isInteractiveMove
         )
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -75,6 +75,7 @@ extension WorkspaceManager {
             ? nil
             : OutputId(from: targetMonitor)
 
+        let previous = scriptWorkspaceMoveObserver == nil ? nil : monitor(byId: sourceMonitorId)
         commitWorkspaceMonitorMove(
             workspace,
             to: targetMonitor,
@@ -92,6 +93,9 @@ extension WorkspaceManager {
             domains: [.workspace, .layout, .focus]
         )
         schedulePersistedWindowRestoreCatalogSave()
+        publishCatalogMoves(
+            (workspaceId, previous), to: targetMonitor, displacing: visibility.destinationWorkspaceId, context: context
+        )
         notifySessionStateChanged()
 
         return WorkspaceMonitorMoveOutcome(

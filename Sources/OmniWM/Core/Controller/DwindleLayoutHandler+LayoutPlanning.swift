@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -10,7 +10,8 @@ extension DwindleLayoutHandler {
         workspaceId wsId: WorkspaceDescriptor.ID,
         monitor: Monitor,
         resolveConstraints: Bool,
-        isActiveWorkspace: Bool
+        isActiveWorkspace: Bool,
+        geometry: LayoutMonitorSnapshot? = nil
     ) -> DwindleWorkspaceSnapshot? {
         guard let controller else { return nil }
 
@@ -18,7 +19,7 @@ extension DwindleLayoutHandler {
             workspaceId: wsId,
             monitor: monitor,
             resolveConstraints: resolveConstraints,
-            isActiveWorkspace: isActiveWorkspace
+            isActiveWorkspace: isActiveWorkspace, geometry: geometry
         ) else {
             return nil
         }
@@ -28,7 +29,7 @@ extension DwindleLayoutHandler {
             windows: refreshInput.windows,
             excludedTokens: refreshInput.excludedTokens,
             plannedSeq: refreshInput.plannedSeq,
-            preferredFocusToken: controller.workspaceManager.preferredFocusToken(in: wsId),
+            preferredFocusToken: controller.workspaceManager.rememberedTiledFocusToken(in: wsId),
             preferredHideSide: controller.layoutRefreshController.preferredHideSide(for: monitor),
             settings: controller.resolvedDwindleSettings(for: monitor, scale: refreshInput.monitor.scale),
             isActiveWorkspace: refreshInput.isActiveWorkspace

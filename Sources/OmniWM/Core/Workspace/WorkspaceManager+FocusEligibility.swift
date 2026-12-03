@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -22,9 +22,7 @@ extension WorkspaceManager {
         in workspaceId: WorkspaceDescriptor.ID,
         mode: TrackedWindowMode
     ) -> WindowToken? {
-        guard let token,
-              let entry = entry(for: token),
-              isFocusResolutionEligible(entry, in: workspaceId, mode: mode)
+        guard let token, withEntry(token, { isFocusResolutionEligible($0, in: workspaceId, mode: mode) }) == true
         else {
             return nil
         }
@@ -32,7 +30,7 @@ extension WorkspaceManager {
     }
 
     func isFocusResolutionEligible(
-        _ entry: WindowState,
+        _ entry: borrowing WindowState,
         in workspaceId: WorkspaceDescriptor.ID,
         mode: TrackedWindowMode
     ) -> Bool {

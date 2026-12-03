@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -50,6 +50,7 @@ extension LayoutRefreshController {
         let actionWorkspacesCurrentAtEntry = plan.postLayoutActions.map {
             $0.currentWorkspaces(using: controller.workspaceManager)
         }
+        let pendingAtEntry = currentPendingPostLayoutActions()
         let forwardedPostLayoutActions = { (acceptedSeqs: [WorkspaceDescriptor.ID: AcceptedSeq]) in
             zip(plan.postLayoutActions, actionWorkspacesCurrentAtEntry).map { action, currentAtEntry in
                 action.forwarded(by: acceptedSeqs, currentAtEntry: currentAtEntry)
@@ -66,6 +67,7 @@ extension LayoutRefreshController {
             plan, controller: controller,
             activeWorkspaceIds: &currentEffectActiveWorkspaceIds, acceptedSeqs: &acceptedSeqs
         )
+        forwardPendingPostLayoutActions(pendingAtEntry, by: acceptedSeqs)
 
         let activeWorkspaceIdsForFocusValidation = currentEffectActiveWorkspaceIds ?? currentActiveWorkspaceIds()
         for workspaceId in plan.effects.focusValidationWorkspaceIds
@@ -136,6 +138,9 @@ extension LayoutRefreshController {
         _ plan: WorkspaceLayoutPlan,
         suppressWindowActivation: Bool = false
     ) -> AcceptedSeq? {
+        if carriedWindowDrawStamp?.workspaceId == plan.workspaceId {
+            carriedWindowDrawStamp = nil
+        }
         guard let controller else { return nil }
         guard plan.sessionPatch.plannedSeq == 0
             || controller.workspaceManager.isSeqCurrent(
@@ -155,9 +160,20 @@ extension LayoutRefreshController {
         {
             return nil
         }
+        controller.workspaceManager.quietArrivalTokens.subtract(plan.quietArrivalTokens)
+        return acceptLayoutPlan(plan, suppressWindowActivation: suppressWindowActivation, controller: controller)
+    }
 
+    private func acceptLayoutPlan(
+        _ plan: WorkspaceLayoutPlan,
+        suppressWindowActivation: Bool,
+        controller: WMController
+    ) -> AcceptedSeq {
+        controller.niriEdgePictures.reconcile(plan)
         applyLayoutMutations(plan, controller: controller)
         publishAcceptedLayoutSurfaces(plan, controller: controller)
+        controller.niriLayoutHandler.followOverflowMessage(in: plan.workspaceId)
+        controller.niriLayoutHandler.scheduleOverflowCheck()
         if let disposition = plan.dwindleAnimationTargetDisposition {
             acceptDwindleAnimationTarget(
                 disposition,
@@ -166,14 +182,17 @@ extension LayoutRefreshController {
                 plannedSeq: controller.workspaceManager.worldSeq
             )
         }
-        applyAnimationDirectives(
-            plan.animationDirectives,
-            workspaceId: plan.workspaceId,
-            focusSeqAccepted: true,
-            suppressWindowActivation: suppressWindowActivation
-        )
+        if !plan.animationDirectives.isEmpty {
+            applyAnimationDirectives(
+                plan.animationDirectives,
+                workspaceId: plan.workspaceId,
+                focusSeqAccepted: true,
+                suppressWindowActivation: suppressWindowActivation,
+                controller: controller
+            )
+        }
         if !plan.isAnimationTick {
-            controller.surfaceReconciler.noteWorldChanged()
+            controller.surfaceReconciler.noteInvalidation(plan.isInteractiveMove ? .layoutEdge : .full)
         }
         return AcceptedSeq(
             after: controller.workspaceManager.worldSeq,

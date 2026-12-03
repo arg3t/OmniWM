@@ -17,6 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: ./.github/actions/setup-swift
+      - uses: ./.github/actions/setup-lix
+        with:
+          make-target: setup
+
       - name: Import signing certificate
         env:
           CERTIFICATE: ${{ secrets.OMNIWM_SIGNING_CERTIFICATE }}
@@ -37,19 +42,12 @@ jobs:
           test -n "$identity"
           echo "OMNIWM_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
 
-      - name: Fetch GhosttyKit
-        run: |
-          source Scripts/dev-tools.env
-          mkdir -p Frameworks
-          curl --fail --location --retry 3 \
-            --output "$RUNNER_TEMP/GhosttyKit.xcframework.zip" \
-            "$OMNIWM_GHOSTTY_DOWNLOAD_URL"
-          ditto -x -k "$RUNNER_TEMP/GhosttyKit.xcframework.zip" Frameworks
 
       - name: Build and sign app
         run: |
           ./Scripts/package-app.sh release false
           app="dist/OmniWM.app"
+          codesign --force --options runtime --sign "$OMNIWM_SIGNING_IDENTITY" "$app/Contents/Frameworks/libOmniWMNowPlaying.dylib"
           codesign --force --options runtime --sign "$OMNIWM_SIGNING_IDENTITY" "$app/Contents/MacOS/omniwmctl"
           codesign --force --options runtime --entitlements OmniWM.entitlements --sign "$OMNIWM_SIGNING_IDENTITY" "$app/Contents/MacOS/OmniWM"
           codesign --force --options runtime --entitlements OmniWM.entitlements --sign "$OMNIWM_SIGNING_IDENTITY" "$app"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -13,12 +13,8 @@ final class WorkspaceBarInstance {
     var primary: WorkspaceBarIslandPanel
     var secondary: WorkspaceBarIslandPanel?
     var monitor: Monitor
-    private var measuredWidths: [WorkspaceBarMeasurementKey: CGFloat] = [:]
-    var statsAnchor: CGPoint?
+    private var measuredLengths: [WorkspaceBarIslandSlice: CGFloat] = [:]
     var screenDisplayId: CGDirectDisplayID?
-    private var uncompactedSnapshot: WorkspaceBarSnapshot?
-    private var scratchpadCompactionContext: ScratchpadCompactionContext?
-    private var compactedScratchpads: [WorkspaceBarScratchpadItem]?
 
     init(
         monitor: Monitor,
@@ -35,20 +31,30 @@ final class WorkspaceBarInstance {
         self.screenDisplayId = screenDisplayId
     }
 
-    private struct WorkspaceBarMeasurementKey: Hashable {
-        let slice: WorkspaceBarIslandSlice
-        let showsSystemStatsButton: Bool
+    static func splits(
+        _ snapshot: WorkspaceBarSnapshot,
+        geometry: WorkspaceBarGeometry,
+        monitor: Monitor,
+        resolved: ResolvedBarSettings
+    ) -> Bool {
+        resolved.notchMode.isSplit
+            && snapshot.items.contains(where: \.isFocused)
+            && geometry.splitAvailableWidths(monitor: monitor, resolved: resolved) != nil
     }
 
-    struct SplitLayoutResult {
-        let layout: WorkspaceBarSplitLayout
-        let primaryShowsSystemStatsButton: Bool
-        let secondaryShowsSystemStatsButton: Bool
-    }
-
-    private struct ScratchpadCompactionContext: Equatable {
-        let availableWidth: CGFloat
-        let slice: WorkspaceBarIslandSlice
+    static func scratchpadWidth(
+        on slice: WorkspaceBarIslandSlice,
+        geometry: WorkspaceBarGeometry,
+        monitor: Monitor,
+        resolved: ResolvedBarSettings
+    ) -> CGFloat {
+        if slice == .secondary {
+            geometry.splitAvailableWidths(monitor: monitor, resolved: resolved)?.secondary ?? monitor.frame.width
+        } else if resolved.notchMode == .fillLeftOfNotch {
+            geometry.frame(fittingLength: 0, monitor: monitor, resolved: resolved).width
+        } else {
+            geometry.availableWidth(monitor: monitor, resolved: resolved)
+        }
     }
 
     func splitLayout(
@@ -56,134 +62,34 @@ final class WorkspaceBarInstance {
         snapshot: WorkspaceBarSnapshot,
         monitor: Monitor,
         resolved: ResolvedBarSettings
-    ) -> SplitLayoutResult? {
-        guard resolved.notchMode.isSplit,
-              snapshot.items.contains(where: \.isFocused)
-        else {
+    ) -> WorkspaceBarSplitLayout? {
+        guard Self.splits(snapshot, geometry: geometry, monitor: monitor, resolved: resolved) else {
             return nil
         }
-        let hasSecondaryContent = !WorkspaceBarIslandSlice.secondary.items(in: snapshot).isEmpty
-            || !WorkspaceBarIslandSlice.secondary.scratchpads(in: snapshot).isEmpty
-        let activeShowsSystemStatsButton = snapshot.showSystemStatsButton && !hasSecondaryContent
-        let secondaryShowsSystemStatsButton = snapshot.showSystemStatsButton && hasSecondaryContent
-        guard let layout = geometry.splitFrame(
-            activeWidth: measuredWidth(
-                for: snapshot,
-                slice: .active,
-                showsSystemStatsButton: activeShowsSystemStatsButton
-            ),
-            secondaryWidth: hasSecondaryContent
-                ? measuredWidth(
-                    for: snapshot,
-                    slice: .secondary,
-                    showsSystemStatsButton: secondaryShowsSystemStatsButton
-                )
+        return geometry.splitFrame(
+            activeWidth: measuredLength(for: snapshot, slice: .active),
+            secondaryWidth: snapshot.shellWidgets.contains { $0.island == .secondary }
+                ? measuredLength(for: snapshot, slice: .secondary)
                 : nil,
             monitor: monitor,
             resolved: resolved
-        ) else {
-            return nil
-        }
-        return SplitLayoutResult(
-            layout: layout,
-            primaryShowsSystemStatsButton: activeShowsSystemStatsButton,
-            secondaryShowsSystemStatsButton: secondaryShowsSystemStatsButton
         )
     }
 
-    func measuredWidth(
-        for snapshot: WorkspaceBarSnapshot,
-        slice: WorkspaceBarIslandSlice,
-        showsSystemStatsButton: Bool
-    ) -> CGFloat {
-        let key = WorkspaceBarMeasurementKey(
-            slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton
-        )
-        if let cached = measuredWidths[key] {
+    func measuredLength(for snapshot: WorkspaceBarSnapshot, slice: WorkspaceBarIslandSlice) -> CGFloat {
+        if let cached = measuredLengths[slice] {
             return cached
         }
-        let width = uncachedMeasuredWidth(
-            for: snapshot,
-            slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton
-        )
-        measuredWidths[key] = width
-        return width
-    }
-
-    func scratchpadCompactedSnapshot(
-        _ snapshot: WorkspaceBarSnapshot,
-        monitor: Monitor,
-        resolved: ResolvedBarSettings
-    ) -> WorkspaceBarSnapshot {
-        guard !snapshot.scratchpads.isEmpty else {
-            uncompactedSnapshot = snapshot
-            scratchpadCompactionContext = nil
-            compactedScratchpads = nil
-            return snapshot
-        }
-
-        let geometry = WorkspaceBarGeometry.resolve(monitor: monitor, resolved: resolved, isVisible: true)
-        let splitAvailableWidths = geometry.splitAvailableWidths(monitor: monitor, resolved: resolved)
-        let usesSplitLayout = resolved.notchMode.isSplit
-            && snapshot.items.contains(where: \.isFocused)
-            && splitAvailableWidths != nil
-        let slice: WorkspaceBarIslandSlice = usesSplitLayout ? .secondary : .all
-        let availableWidth = if usesSplitLayout {
-            splitAvailableWidths?.secondary ?? monitor.frame.width
-        } else if resolved.notchMode == .fillLeftOfNotch {
-            geometry.frame(fittingWidth: 0, monitor: monitor, resolved: resolved).width
-        } else {
-            monitor.frame.width
-        }
-        let context = ScratchpadCompactionContext(
-            availableWidth: availableWidth,
-            slice: slice
-        )
-        if uncompactedSnapshot == snapshot,
-           scratchpadCompactionContext == context,
-           let compactedScratchpads = compactedScratchpads
-        {
-            return snapshot.replacingScratchpads(compactedScratchpads)
-        }
-        uncompactedSnapshot = snapshot
-        scratchpadCompactionContext = context
-        let showsSystemStatsButton = snapshot.showSystemStatsButton
-        let baseSnapshot = snapshot.replacingScratchpads([])
-        let baseWidth = uncachedMeasuredWidth(
-            for: baseSnapshot,
-            slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton
-        )
-        let hasAdjacentContent = !slice.items(in: baseSnapshot).isEmpty || showsSystemStatsButton
-        let scratchpads = WorkspaceBarScratchpadLayout.compactedItems(
-            snapshot.scratchpads,
-            availableWidth: availableWidth,
-            baseWidth: baseWidth,
-            barHeight: snapshot.barHeight,
-            hasAdjacentContent: hasAdjacentContent
-        )
-        compactedScratchpads = scratchpads
-        return snapshot.replacingScratchpads(scratchpads)
-    }
-
-    private func uncachedMeasuredWidth(
-        for snapshot: WorkspaceBarSnapshot,
-        slice: WorkspaceBarIslandSlice,
-        showsSystemStatsButton: Bool
-    ) -> CGFloat {
-        measurementView.rootView = WorkspaceBarMeasurementView(
-            snapshot: snapshot,
-            slice: slice,
-            showsSystemStatsButton: showsSystemStatsButton
-        )
+        measurementView.rootView = WorkspaceBarMeasurementView(snapshot: snapshot, slice: slice)
         measurementView.layoutSubtreeIfNeeded()
-        return measurementView.fittingSize.width
+        let length = snapshot.orientation.isVertical
+            ? measurementView.fittingSize.height
+            : measurementView.fittingSize.width
+        measuredLengths[slice] = length
+        return length
     }
 
-    func applyCurrentAppearance() {
-        let appearance = NSApplication.shared.appearance
+    func applyAppearance(_ appearance: NSAppearance?) {
         primary.panel.appearance = appearance
         primary.hostingView.appearance = appearance
         secondary?.panel.appearance = appearance
@@ -192,39 +98,9 @@ final class WorkspaceBarInstance {
     }
 
     func updateSnapshot(_ snapshot: WorkspaceBarSnapshot) {
-        if model.snapshot != snapshot {
-            model.snapshot = snapshot
-            measuredWidths = [:]
-        }
-        if let presented = model.presentedWindowList,
-           !snapshot.items.contains(where: { item in
-               item.windows.contains { $0.id == presented && $0.windowCount > 1 }
-           })
-        {
-            model.presentedWindowList = nil
-        }
-    }
-
-    func refreshAppearance(resolved: ResolvedBarSettings) {
-        let current = model.snapshot
-        let snapshot = WorkspaceBarSnapshot(
-            projection: current.projection,
-            showLabels: current.showLabels,
-            showSystemStatsButton: current.showSystemStatsButton,
-            backgroundOpacity: current.backgroundOpacity,
-            inactiveIconOpacity: current.inactiveIconOpacity,
-            transparentBackground: current.transparentBackground,
-            solidBlackBackground: current.solidBlackBackground,
-            showItemBackgrounds: current.showItemBackgrounds,
-            showAccentHighlights: current.showAccentHighlights,
-            barHeight: current.barHeight,
-            accentColor: resolved.accentColor,
-            textColor: resolved.textColor
-        )
-
-        if snapshot != current {
-            model.snapshot = snapshot
-        }
+        guard model.snapshot != snapshot else { return }
+        model.snapshot = snapshot
+        measuredLengths = [:]
     }
 
     func updateMonitor(_ monitor: Monitor, screen: NSScreen?) -> Bool {
@@ -249,8 +125,8 @@ final class WorkspaceBarInstance {
     }
 
     func applyPanelSettings(resolved: ResolvedBarSettings) {
-        primary.applySettings(resolved: resolved)
-        secondary?.applySettings(resolved: resolved)
+        primary.applySettings(resolved: resolved, monitor: monitor)
+        secondary?.applySettings(resolved: resolved, monitor: monitor)
     }
 
     func surfaceId() -> String {

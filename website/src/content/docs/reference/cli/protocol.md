@@ -11,9 +11,9 @@ sidebar:
 
 ```json
 {
-  "version": 17,
+  "version": 23,
   "id": "<uuid>",
-  "kind": "<ping|version|command|capture|query|rule|workspace|window|subscribe>",
+  "kind": "<ping|version|command|capture|query|rule|workspace|window|window-mark|window-gather|dwindle|shell|subscribe>",
   "authorizationToken": "<token>",
   "payload": { ... }
 }
@@ -50,9 +50,12 @@ sidebar:
     "workspace": "main",
     "visible": true
   },
-  "fields": ["id", "title", "app"]
+  "fields": ["id", "title", "app", "focus-rank"],
+  "sort": "mru"
 }
 ```
+
+`sort` is optional and accepted only by the `windows` query; `"mru"` orders windows most recently focused first.
 
 **Capture start:**
 ```json
@@ -149,19 +152,83 @@ Workspace requests use this flat wire shape. For `move-to-monitor`, `force` is o
 }
 ```
 
-`workspaceTarget` is required by `move-to-workspace` and rejected by every other window action.
+Each window action accepts at most one argument field, and requires exactly the one it uses; every other argument field is rejected:
+
+| Field | Type | Required by |
+|-------|------|-------------|
+| `workspaceTarget` | workspace target object | `move-to-workspace` |
+| `columnIndex` | integer, one-based (>= 1) | `move-column-to-index` |
+| `direction` | `left` \| `right` \| `up` \| `down` | `move-column` |
+| `change` | size-change object | `set-container-primary-span`, `set-window-primary-span`, `set-window-secondary-span` |
+| `cycle` | `forward` \| `backward` | `cycle-window-primary-span`, `cycle-window-secondary-span` |
+| `scratchpadIndex` | integer, 1-10 | `assign-to-scratchpad` |
+
+All other window actions take no argument field.
+
+**Window marks:**
+
+```json
+{
+  "name": "set",
+  "mark": "editor"
+}
+```
+
+`focus`, `summon`, and `remove` use the same `mark` field. `list` sends only `{"name":"list"}`; a `mark` field on `list` is rejected.
+
+**Window gather:**
+
+```json
+{
+  "windowIds": ["ow_...", "ow_..."],
+  "from": "monitor"
+}
+```
+
+Both fields are required. `from` is `workspace`, `monitor`, or `all`; `omniwmctl` sends `workspace` unless `--from` is given.
+
+**Dwindle replace:**
+
+```json
+{
+  "name": "replace",
+  "tree": {
+    "workspaceId": "…",
+    "revision": "3F9A0C17E2B4D865",
+    "nodes": [
+      { "kind": "split", "orientation": "horizontal", "ratio": 1 },
+      { "kind": "leaf", "members": ["<window id>"], "active": 1 },
+      { "kind": "leaf", "members": ["<window id>"], "active": 1 }
+    ]
+  }
+}
+```
+
+`tree` has the same shape as the `tree` of the [`dwindle-tree` query](/reference/cli/queries/#dwindle-tree), and `preselect` is optional. There is no `omniwmctl` command for this request.
+
+**Shell widget values:**
+
+```json
+{
+  "name": "set",
+  "key": "weather",
+  "value": "12° sunny"
+}
+```
+
+`unset` sends only `name` and `key`; a `value` field on `unset` is rejected. `toggle` sends `name` and `widget`. All three return `status: "executed"` without a result payload. `eject` and `init` also send `name` and `widget`, `profile` and `theme` send the profile or theme name as `key`, and `trigger` sends `widget`, the event name as `key` and an optional `value`; their statuses are listed under [Shell Widgets](/reference/cli/actions/#shell-widgets).
 
 ### Response Format
 
 ```json
 {
-  "version": 17,
+  "version": 23,
   "id": "<request-id>",
   "ok": true,
-  "kind": "<ping|version|command|capture|query|rule|workspace|window|subscribe>",
+  "kind": "<ping|version|command|capture|query|rule|workspace|window|window-mark|window-gather|dwindle|shell|subscribe>",
   "status": "<success|executed|ignored|error|subscribed>",
   "result": {
-    "kind": "<pong|version|capture|workspace-bar|active-workspace|focused-monitor|apps|metrics|focused-window|windows|workspaces|displays|rules|rule-actions|queries|commands|subscriptions|capabilities|subscribed>",
+    "kind": "<pong|version|capture|workspace-bar|active-workspace|focused-monitor|apps|metrics|focused-window|windows|workspaces|displays|dwindle-tree|rules|rule-actions|queries|commands|subscriptions|capabilities|subscribed|window-marks|window-gather|shell-widgets>",
     "payload": { ... }
   }
 }
@@ -169,11 +236,24 @@ Workspace requests use this flat wire shape. For `move-to-monitor`, `force` is o
 
 Optional response fields are omitted when unavailable. For example, a successful response has no `code` key; it does not send `"code": null`.
 
+A `window mark list` response has `kind: "window-mark"` and `result.kind: "window-marks"`. Its `result.payload.marks` array contains each mark's `name`, `id` (session-scoped opaque window id), `workspace` (`id`, `rawName`, `displayName`, optional `number`), `app` (`name`, optional `bundleId`), and optional window `title`. Other mark actions return `status: "executed"` without a result payload.
+
+A `window-gather` response has `kind: "window-gather"` and, unless OmniWM is disabled or Overview is open, `result.kind: "window-gather"` with this payload:
+
+- `outcome`: `gathered`, `unchanged`, or `refused`.
+- `workspace`: the destination, in the same shape as `window mark list` workspaces; omitted when there is no destination.
+- `reason`: why the request was refused: `no_windows`, `destination_unavailable`, `unsupported_layout`, `does_not_fit`, or `window_refused` when one of the windows caused the refusal.
+- `windows`: one entry per requested ID, in request order, with `windowId`, `status`, and an optional `reason`. The status is `moved` or `unchanged` after a gather, `unchanged` when nothing changed, and otherwise `blocked` (no problem was found with it before the request was refused), `refused`, or `unresolved` (the ID does not name a managed window). The per-window reasons are `invalid_window_id`, `stale_window_id`, `duplicate_window`, `not_found`, `outside_reach`, `scratchpad`, `native_fullscreen`, `app_hidden`, `minimized`, `native_withdrawn`, `floating`, `unsupported_layout`, `layout_conflict`, and `layout_fullscreen`.
+
+A gather returns `status: "executed"` once OmniWM has published the whole change in one model update and requested one relayout; window frames settle afterwards. An already satisfied request returns `no_change` with `status: "ignored"`. A refusal changes nothing and returns `status: "error"`; its `code` comes from the request-level reason, or for `window_refused` from the first refused window in request order: `invalid_arguments` for malformed or duplicate IDs and an empty list, `stale_window_id`, `not_found` for unknown windows or no destination, `unsupported_layout`, `ineligible_window`, `does_not_fit`, or `workspace_state_conflict` for `layout_conflict`. While OmniWM is disabled or Overview is open, the request returns `ignored_disabled` or `ignored_overview` with `status: "ignored"`.
+
+A `dwindle` response has no `result`. `status: "executed"` means OmniWM accepted the new tree and asked for a relayout. An unchanged tree returns `no_change` with `status: "ignored"`, and a refused one changes nothing. [Replace](/reference/cli/queries/#replace) lists the checks and their codes.
+
 Authorization, protocol, validation, and routing failures keep the originating response `kind`. For example:
 
 ```json
 {
-  "version": 17,
+  "version": 23,
   "id": "<request-id>",
   "ok": false,
   "kind": "query",
@@ -190,7 +270,7 @@ Events are sent on subscription connections after the initial response.
 
 ```json
 {
-  "version": 17,
+  "version": 23,
   "id": "<event-id>",
   "kind": "event",
   "channel": "focus",
@@ -235,16 +315,31 @@ This envelope is produced locally by the CLI, so it does not include IPC fields 
 | `ignored_overview` | Overview is open, so `CommandHandler` rejects external/IPC commands (except `toggle-overview`) before normal execution |
 | `layout_mismatch` | Command incompatible with the active workspace layout |
 | `unauthorized` | Missing or invalid authorization token |
-| `stale_window_id` | Well-formed window ID belongs to a different IPC session |
+| `stale_window_id` | Well-formed window ID belongs to a different IPC session; for a Dwindle tree, also a malformed ID or one that names no managed window |
 | `not_found` | Target window, workspace, monitor, or rule does not exist |
-| `window_action_failed` | The window exists but its close button is missing or refused the action |
+| `window_action_failed` | The requested close, mark focus, or summon could not complete |
 | `no_change` | Request resolved to the current state (workspace already active and holding keyboard focus, window already on the target, nothing to raise or rescue); status is `ignored`. `switch-workspace`, `switch-workspace slot`, `switch-workspace anywhere`, and `workspace focus-name` return `executed` instead when the workspace is already visible but keyboard focus must be handed back to it |
 | `workspace_assignment_conflict` | Configured monitor assignment prevents the requested workspace move |
 | `workspace_state_conflict` | Current fullscreen, scratchpad, or pending focus state prevents the requested workspace move |
 | `capture_state_conflict` | Capture state does not permit the requested start or stop transition |
+| `stale_mark` | A mark points to a window that is no longer available; the mark is removed |
+| `unknown_mark` | No window has this mark |
+| `no_focused_window` | Setting or summoning a mark requires a focused managed window |
+| `self_summon` | The marked window is also the summon anchor |
+| `hidden_window` | A hidden app's marked window cannot be summoned |
+| `unsupported_layout` | The source or target layout cannot summon the marked window, or a gathered window or the gather destination is not on a Niri workspace |
+| `duplicate_mark` | The name is already assigned to another window |
+| `invalid_mark` | The mark name is empty or contains control characters |
+| `ineligible_window` | A gathered window is outside the requested reach, hidden, minimized, withdrawn, in the scratchpad, fullscreen, or floating, or a window in a Dwindle tree is hidden, minimized, withdrawn, fullscreen, or in the scratchpad |
+| `does_not_fit` | The gathered windows' minimum sizes do not fit one destination column, or a Dwindle tree's windows do not fit the display |
+| `stale_revision` | The Dwindle tree changed since its `revision` was read |
+| `wrong_workspace` | A Dwindle tree's `workspaceId` is not the interaction workspace, or that workspace does not use Dwindle |
+| `membership_mismatch` | A Dwindle tree does not list each tiled window of its workspace exactly once |
+| `focus_conflict` | A Dwindle tree would hide the focused window, or one OmniWM is about to focus, behind another tab |
+| `busy` | Dwindle is in a mouse resize or move, or has not laid out the workspace's current windows yet; try again once it settles |
 | `internal_error` | Unexpected server-side error |
 
-Malformed opaque window IDs return `invalid_arguments`. For window actions, a valid current-session ID whose window is no longer managed returns `not_found`.
+Malformed opaque window IDs return `invalid_arguments`, except in a Dwindle tree, where they return `stale_window_id`. For window actions, a valid current-session ID whose window is no longer managed returns `not_found`.
 
 ---
 

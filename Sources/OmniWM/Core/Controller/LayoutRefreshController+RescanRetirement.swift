@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -104,7 +104,7 @@ extension LayoutRefreshController {
         let eligibleKeys: Set<WindowToken>? = switch scope {
         case .all:
             nil
-        case let .targeted(appPIDs, _, nativeSpaceWindowIdsByPID):
+        case let .targeted(appPIDs, _, nativeSpaceWindowIdsByPID, _):
             Set(
                 trackedEntries.lazy
                     .filter {
@@ -184,7 +184,7 @@ extension LayoutRefreshController {
                       let entry = controller.workspaceManager.entry(for: token)
                 else { return false }
                 return (
-                    entry.layoutReason != .nativeFullscreen
+                    entry.lifetimeAuthority == .axTopLevelInventory && entry.layoutReason != .nativeFullscreen
                         || nativeFullscreenRetirementKeys.contains(token)
                 )
                     && !controller.workspaceManager.spaceTopology

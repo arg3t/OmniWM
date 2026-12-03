@@ -1,24 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 
 extension AXEventHandler {
+    func hasPendingWindowClose(_ token: WindowToken, workspaceId: WorkspaceDescriptor.ID) -> Bool {
+        if hasPendingManagedReplacementDestroy(token, workspaceId: workspaceId, evidence: .windowClosed) {
+            return true
+        }
+        return admissionRetryStateByWindowId.values.contains { state in
+            guard let source = state.identityRebindSource,
+                  source.closedToken == token
+            else { return false }
+            return controller?.workspaceManager.handle(for: token) === source.handle
+        }
+    }
+
     private func prepareDestroyCandidate(
-        windowId: UInt32,
+        windowInfo: WindowServerInfo?,
         token: WindowToken?,
         evidence: WindowDestroyEvidence
     ) -> PreparedDestroy? {
         guard let controller else { return nil }
         guard let token,
-              let entry = controller.workspaceManager.entry(for: token)
+              let entry = controller.workspaceManager.entry(for: token),
+              let entryAXRef = entry.axRef
         else {
             return nil
         }
 
         let bundleId = resolveBundleId(token.pid) ?? entry.managedReplacementMetadata?.bundleId
-        let windowInfo = WMController.exactWindowServerInfo(resolveWindowInfo(windowId), for: token)
+        let windowInfo = WMController.exactWindowServerInfo(windowInfo, for: token)
         let cachedMetadata = overlayWindowServerInfo(
             windowInfo,
             onto: cachedManagedReplacementMetadata(
@@ -29,7 +42,7 @@ extension AXEventHandler {
         let replacementMetadata: ManagedReplacementMetadata
         if managedReplacementNeedsLiveAXFacts(cachedMetadata) {
             let facts = managedReplacementFacts(
-                for: entry.axRef,
+                for: entryAXRef,
                 pid: token.pid,
                 bundleId: cachedMetadata.bundleId,
                 windowInfo: windowInfo,
@@ -60,7 +73,21 @@ extension AXEventHandler {
         callbackGeneration: UInt64? = nil,
         evidence: WindowDestroyEvidence
     ) {
-        let identityResolution = resolveWindowServerIdentity(windowId)
+        handleWindowDestroyed(
+            windowId: windowId, pidHint: pidHint, expectedWindow: expectedWindow,
+            callbackGeneration: callbackGeneration, evidence: evidence, windowInfo: resolveWindowInfo(windowId)
+        )
+    }
+
+    func handleWindowDestroyed(
+        windowId: UInt32,
+        pidHint: pid_t?,
+        expectedWindow: AXWindowRef? = nil,
+        callbackGeneration: UInt64? = nil,
+        evidence: WindowDestroyEvidence,
+        windowInfo: WindowServerInfo?
+    ) {
+        let identityResolution = WindowServerIdentityResolution(windowId: windowId, info: windowInfo)
         let trackedToken = resolveTrackedTokenForDestruction(
             windowId,
             pidHint: pidHint,
@@ -84,7 +111,7 @@ extension AXEventHandler {
         )
 
         guard let candidate = prepareDestroyCandidate(
-            windowId: windowId,
+            windowInfo: windowInfo,
             token: trackedToken,
             evidence: evidence
         ) else {
@@ -166,7 +193,7 @@ extension AXEventHandler {
         }
         if let resolvedToken {
             scheduleWindowRuleReevaluationIfNeeded(targets: [.pid(resolvedToken.pid)])
-        } else if let pid = pidHint ?? resolveWindowInfo(windowId)?.pid {
+        } else if let pid = pidHint {
             scheduleWindowRuleReevaluationIfNeeded(targets: [.pid(pid_t(pid))])
         }
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -8,6 +8,7 @@ struct WorkspaceBarProjectionOptions: Equatable {
     let hideEmptyWorkspaces: Bool
     let showFloatingWindows: Bool
     let excludedBundleIDs: Set<String>
+    var layoutWindowTargets = false
 
     func excludes(bundleId: String?) -> Bool {
         guard !excludedBundleIDs.isEmpty, let bundleId else { return false }
@@ -19,12 +20,13 @@ struct WorkspaceBarProjectionOptions: Equatable {
 }
 
 extension ResolvedBarSettings {
-    var projectionOptions: WorkspaceBarProjectionOptions {
+    func projectionOptions(layoutWindowTargets: Bool = false) -> WorkspaceBarProjectionOptions {
         WorkspaceBarProjectionOptions(
             deduplicateAppIcons: deduplicateAppIcons,
             hideEmptyWorkspaces: hideEmptyWorkspaces,
             showFloatingWindows: showFloatingWindows,
-            excludedBundleIDs: excludedBundleIDs
+            excludedBundleIDs: excludedBundleIDs,
+            layoutWindowTargets: layoutWindowTargets
         )
     }
 }

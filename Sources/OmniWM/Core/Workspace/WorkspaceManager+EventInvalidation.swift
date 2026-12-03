@@ -1,28 +1,70 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
 extension WorkspaceManager {
-    func noteInvalidation(for event: WMEvent) {
+    func noteInvalidation(for event: WMEvent, plan: borrowing ActionPlan) {
         switch event.reconcileDomain {
-        case .window: noteWindowInvalidation(for: event)
+        case .window: noteWindowInvalidation(for: event, plan: plan)
         case .focus: noteFocusEventInvalidation(for: event)
         case .session: noteSessionEventInvalidation(for: event)
         case .viewport: break
         }
     }
 
-    private func noteWindowInvalidation(for event: WMEvent) {
+    private func noteHiddenStateInvalidation(
+        _ hiddenState: HiddenState?,
+        of token: WindowToken,
+        in workspaceId: WorkspaceDescriptor.ID
+    ) {
+        invalidateScriptWindowGeometry(token.windowId)
+        let isLayoutEdge = switch hiddenState?.reason {
+        case .none,
+             .layoutTransient:
+            !isScratchpadToken(token) && windowQueries.layoutReason(for: token) == .standard
+        case .workspaceInactive,
+             .scratchpad:
+            false
+        }
+        noteInvalidation(
+            workspaceId: workspaceId,
+            domains: [.workspace, .layout, .focus],
+            surfaceScope: isLayoutEdge ? .layoutEdge : .full
+        )
+    }
+
+    private func noteReplacementInvalidation(
+        in workspaceId: WorkspaceDescriptor.ID,
+        restoredTo restoredWorkspaceId: WorkspaceDescriptor.ID?
+    ) {
+        let domains: InvalidationDomain = restoredWorkspaceId == nil ? .focus : [.layout, .focus]
+        noteInvalidation(workspaceId: workspaceId, domains: domains)
+        if let restoredWorkspaceId, restoredWorkspaceId != workspaceId {
+            noteInvalidation(workspaceId: restoredWorkspaceId, domains: domains)
+        }
+    }
+
+    private func noteWindowInvalidation(for event: WMEvent, plan: borrowing ActionPlan) {
         switch event {
-        case let .windowAdmitted(_, workspaceId, _, _, _, _, _, _, _, _, _),
-             let .windowModeChanged(_, workspaceId, _, _, _),
-             let .hiddenStateChanged(_, workspaceId, _, _, _),
-             let .windowMinimizedChanged(_, workspaceId, _, _),
-             let .managedReplacementMetadataChanged(_, workspaceId, _, _, _):
+        case let .windowAdmitted(_, workspaceId, _, _, _, _, _, _, _, _, _, _),
+             let .windowModeChanged(_, workspaceId, _, _, _):
             noteInvalidation(workspaceId: workspaceId, domains: [.workspace, .layout, .focus])
 
-        case let .floatingGeometryUpdated(_, workspaceId, _, _, _, _, _):
+        case let .windowMinimizedChanged(token, workspaceId, _, _),
+             let .windowNativeWithdrawalChanged(token, workspaceId, _, _),
+             let .windowRekeyed(token, _, workspaceId, _, _, _, _, _):
+            invalidateScriptWindowGeometry(token.windowId)
+            noteInvalidation(workspaceId: workspaceId, domains: [.workspace, .layout, .focus])
+
+        case let .managedReplacementMetadataChanged(_, workspaceId, _, _, _):
+            noteReplacementInvalidation(in: workspaceId, restoredTo: plan.persistedHydration?.workspaceId)
+
+        case let .hiddenStateChanged(token, workspaceId, _, hiddenState, _):
+            noteHiddenStateInvalidation(hiddenState, of: token, in: workspaceId)
+
+        case let .floatingGeometryUpdated(_, workspaceId, _, _, _, _, _),
+             let .hostedWindowGeometryObserved(_, workspaceId, _, _, _):
             noteInvalidation(
                 workspaceId: workspaceId,
                 domains: [.workspace, .layout],
@@ -35,10 +77,9 @@ extension WorkspaceManager {
             noteInvalidation(workspaceId: workspaceId, domains: .layout)
 
         case .niriPlacementsResolved,
-             .dwindlePlacementsResolved:
-            break
-
-        case .topLevelInventoryObserved:
+             .dwindlePlacementsResolved,
+             .topLevelInventoryObserved,
+             .windowAdmissionHintsChanged:
             break
 
         case let .hiddenApplicationsChanged(_, affectedWorkspaceIds, _):
@@ -50,12 +91,6 @@ extension WorkspaceManager {
         case let .appVisibilityInvalidated(_, affectedWorkspaceIds, _):
             noteInvalidation(workspaceIds: affectedWorkspaceIds, domains: [.focus])
 
-        case .windowAdmissionHintsChanged:
-            break
-
-        case let .windowRekeyed(_, _, workspaceId, _, _, _, _, _):
-            noteInvalidation(workspaceId: workspaceId, domains: [.workspace, .layout, .focus])
-
         case let .workspaceAssigned(_, fromWorkspaceId, toWorkspaceId, _, _):
             noteInvalidation(workspaceId: toWorkspaceId, domains: [.workspace, .layout, .focus])
             if let fromWorkspaceId {
@@ -63,12 +98,12 @@ extension WorkspaceManager {
             }
 
         case let .windowRemoved(token, workspaceId, _):
-            noteInvalidation(
-                workspaceId: workspaceId ?? windowQueries.entry(for: token)?.workspaceId,
-                domains: [.workspace, .layout, .focus, .fullscreen]
-            )
+            invalidateScriptWindowGeometry(token.windowId)
+            let workspace = workspaceId ?? windowQueries.entry(for: token)?.workspaceId
+            noteInvalidation(workspaceId: workspace, domains: [.workspace, .layout, .focus, .fullscreen])
 
-        case let .nativeFullscreenTransition(_, workspaceId, _, _, _):
+        case let .nativeFullscreenTransition(token, workspaceId, _, _, _):
+            invalidateScriptWindowGeometry(token.windowId)
             noteInvalidation(workspaceId: workspaceId, domains: [.workspace, .layout, .focus, .fullscreen])
 
         default: preconditionFailure("Expected a Window event")
@@ -100,7 +135,7 @@ extension WorkspaceManager {
             break
 
         case .focusLeaseChanged:
-            noteInvalidation(workspaceId: nil, domains: .focus)
+            noteInvalidation(workspaceId: nil, domains: .focus, surfaceScope: .border)
 
         case .nativeFocusOwnerChanged:
             noteInvalidation(workspaceId: nil, domains: .focus, surfaceScope: .border)
@@ -121,61 +156,14 @@ extension WorkspaceManager {
              .activeSpaceChanged,
              .systemSleep,
              .systemWake:
+            invalidateAllScriptWindowGeometry()
             noteInvalidation(workspaceId: nil, domains: [.workspace, .layout, .focus, .fullscreen])
         default: preconditionFailure("Expected a SessionEvent event")
         }
     }
 
     func eventRequiresRuntimeInvalidation(_ event: WMEvent) -> Bool {
-        switch event {
-        case .activeSpaceChanged,
-             .appVisibilityInvalidated,
-             .floatingStateChanged,
-             .hiddenApplicationsChanged,
-             .windowMinimizedChanged,
-             .layoutOperationPerformed,
-             .manualLayoutOverrideChanged,
-             .systemSleep,
-             .systemWake,
-             .topologyChanged:
-            return true
-        case .floatingGeometryUpdated,
-             .focusFallbackRemembered,
-             .focusForgotten,
-             .focusLeaseChanged,
-             .focusRemembered,
-             .hiddenStateChanged,
-             .interactionMonitorChanged,
-             .managedFocusCancelled,
-             .managedFocusConfirmed,
-             .managedFocusRequested,
-             .managedReplacementMetadataChanged,
-             .nativeFocusOwnerChanged,
-             .nativeFullscreenPlaceholderSelected,
-             .nativeFullscreenTransition,
-             .niriPlacementsResolved,
-             .dwindlePlacementsResolved,
-             .scratchpadMembershipChanged,
-             .scratchpadRevealChanged,
-             .selectionChanged,
-             .spaceTopologyChanged,
-             .suppressedFocusChanged,
-             .systemModalFocusChanged,
-             .topLevelInventoryObserved,
-             .userCommand,
-             .viewportChanged,
-             .viewportCommitted,
-             .viewportForgotten,
-             .visibleWorkspacesChanged,
-             .windowAdmitted,
-             .windowAdmissionHintsChanged,
-             .windowModeChanged,
-             .windowRekeyed,
-             .windowRemoved,
-             .workspaceAssigned,
-             .workspaceFocusCleared:
-            return false
-        }
+        event.requiresRuntimeInvalidation
     }
 
     func invalidateLayout(for ids: Set<WorkspaceDescriptor.ID>) {

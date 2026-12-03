@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
 
 @MainActor
 enum HiddenBarSettingsEdits {
-    static func setEnabled(_ enabled: Bool, apply: (Bool) -> Void) {
-        apply(enabled)
-    }
-
     static func setHidden(
         _ hidden: Bool,
         bundleID: String,
@@ -30,8 +26,11 @@ enum HiddenBarSettingsEdits {
         reconcile()
     }
 
-    static func setRehideInterval(_ value: Double, settings: SettingsStore) {
-        settings.hiddenBar.rehideIntervalSeconds = HiddenBarSettingsPolicy.validatedRehideIntervalSeconds(value)
+    static func openFullDiskAccessSettings() {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles"
+        ) else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 
@@ -39,32 +38,39 @@ struct HiddenBarSettingsTab: View {
     @Bindable var settings: SettingsStore
     @Bindable var controller: WMController
 
-    @State private var detectedApps: [DetectedMenuBarApp] = []
-    @State private var isDetectingApps = true
-
-    private var rows: [HiddenBarAppRow] {
-        var byBundle: [String: HiddenBarAppRow] = [:]
-        for app in detectedApps {
-            byBundle[app.bundleID] = HiddenBarAppRow(
-                bundleID: app.bundleID,
-                name: app.name,
-                icon: NSRunningApplication(processIdentifier: app.pid)?.icon
-            )
-        }
-        for bundleID in settings.hiddenBar.hiddenBundleIDs where byBundle[bundleID] == nil {
-            byBundle[bundleID] = HiddenBarAppRow(
-                bundleID: bundleID,
-                name: controller.hiddenBarDisplayName(for: bundleID),
-                icon: nil
-            )
-        }
-        return byBundle.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
+    @State private var rows: [HiddenBarAppRow] = []
+    @State private var editError: String?
 
     var body: some View {
         Form {
+            if let override = settings.hiddenBar.profileOverride {
+                let style = controller.workspaceBarManager.shellConfiguration.styleTitle(override.profile)
+                Section {
+                    Label(
+                        String(localized: "Settings are saved for the “\(style)” style."),
+                        systemImage: "paintbrush"
+                    )
+                    .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Hidden Bar") {
+                Button("Reset Hidden Bar to Style Defaults") {
+                    Task {
+                        do {
+                            try await ShellSettingsEdits.reset(
+                                table: "hiddenBar",
+                                settings: settings,
+                                controller: controller
+                            )
+                        } catch {
+                            editError = error.localizedDescription
+                        }
+                    }
+                }
+                .id("Reset Hidden Bar to Style Defaults")
                 Toggle("Enable Hidden Bar", isOn: enabledBinding)
+                    .id("Enable Hidden Bar")
                     .disabled(!controller.isHiddenBarHidingAvailable)
 
                 if controller.isHiddenBarHidingAvailable {
@@ -72,11 +78,16 @@ struct HiddenBarSettingsTab: View {
                         localized: "Hides the selected menu-bar items while enabled. Click an icon in the hidden icons bar to reveal it temporarily."
                     )
                 } else {
-                    SettingsCaption(localized: "Hiding requires macOS 27 or later.")
+                    SettingsCaption(
+                        localized: "Hidden Bar requires macOS 27 or later and Full Disk Access. After turning on OmniWM in Full Disk Access, quit and reopen OmniWM."
+                    )
+                    Button("Open Full Disk Access Settings", action: HiddenBarSettingsEdits.openFullDiskAccessSettings)
+                        .id("Open Full Disk Access Settings")
                 }
             }
+            .id("Hidden Bar")
 
-            if settings.hiddenBar.enabled {
+            if settings.hiddenBar.resolvedEnabled {
                 appsSection
                     .disabled(!controller.isHiddenBarHidingAvailable)
                 panelSection
@@ -84,31 +95,27 @@ struct HiddenBarSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .task(id: settings.hiddenBar.enabled) {
-            guard settings.hiddenBar.enabled else {
-                detectedApps = []
-                isDetectingApps = false
-                return
-            }
-            isDetectingApps = true
-            let apps = await controller.detectMenuBarApps()
-            guard !Task.isCancelled, settings.hiddenBar.enabled else { return }
-            detectedApps = apps
-            isDetectingApps = false
+        .shellSettingsError($editError)
+        .task(id: settings.hiddenBar.resolvedEnabled) {
+            let allowance = controller.hiddenBarSystemSettingsAllowance()
+            rows = settings.hiddenBar.resolvedEnabled
+                ? HiddenBarAppRow.rows(allowance: allowance, selected: settings.hiddenBar.hiddenBundleIDs)
+                : []
         }
     }
 
     private var appsSection: some View {
         Section("Apps to Hide") {
-            if isDetectingApps {
-                ProgressView("Detecting menu-bar apps…")
-            } else if rows.isEmpty {
+            if rows.isEmpty {
                 SettingsCaption(localized: "No menu-bar apps detected.")
             } else {
                 ForEach(rows) { row in
                     Toggle(isOn: binding(for: row.bundleID)) {
                         Label {
                             Text(row.name)
+                            if row.isOffInSystemSettings {
+                                Text("Off in System Settings")
+                            }
                         } icon: {
                             if let icon = row.icon {
                                 Image(nsImage: icon).resizable().frame(width: 18, height: 18)
@@ -117,9 +124,11 @@ struct HiddenBarSettingsTab: View {
                             }
                         }
                     }
+                    .settingsField(.hiddenBarHiddenBundleIDs, row: row.bundleID)
                 }
             }
         }
+        .id("Apps to Hide")
     }
 
     private var panelSection: some View {
@@ -132,30 +141,47 @@ struct HiddenBarSettingsTab: View {
                 value: rehideIntervalBinding,
                 range: 2 ... 30,
                 step: 1,
-                valueText: String(localized: "\(Int(settings.hiddenBar.rehideIntervalSeconds)) s")
+                valueText: String(localized: "\(Int(settings.hiddenBar.resolvedRehideIntervalSeconds)) s")
             )
+            .id("Rehide Delay")
             SettingsCaption(
                 localized: "How long a clicked icon stays revealed. The countdown pauses while its menu is open."
             )
         }
+        .id("Hidden Icons Bar")
     }
 
     private var enabledBinding: Binding<Bool> {
         Binding(
-            get: { [settings] in settings.hiddenBar.enabled },
-            set: { [controller] enabled in
-                HiddenBarSettingsEdits.setEnabled(enabled) {
-                    controller.setHiddenBarEnabled($0)
-                }
-            }
+            get: { settings.hiddenBar.resolvedEnabled },
+            set: { setProfileValue($0, key: "enabled") }
         )
     }
 
     private var rehideIntervalBinding: Binding<Double> {
         Binding(
-            get: { [settings] in settings.hiddenBar.rehideIntervalSeconds },
-            set: { [settings] in HiddenBarSettingsEdits.setRehideInterval($0, settings: settings) }
+            get: { settings.hiddenBar.resolvedRehideIntervalSeconds },
+            set: { setProfileValue(
+                HiddenBarSettingsPolicy.validatedRehideIntervalSeconds($0),
+                key: "rehideIntervalSeconds"
+            ) }
         )
+    }
+
+    private func setProfileValue(_ value: some Encodable, key: String) {
+        Task {
+            do {
+                try await ShellSettingsEdits.set(
+                    value,
+                    key: key,
+                    table: "hiddenBar",
+                    settings: settings,
+                    controller: controller
+                )
+            } catch {
+                editError = error.localizedDescription
+            }
+        }
     }
 
     private func binding(for bundleID: String) -> Binding<Bool> {
@@ -174,12 +200,31 @@ struct HiddenBarSettingsTab: View {
     }
 }
 
-private struct HiddenBarAppRow: Identifiable {
+struct HiddenBarAppRow: Identifiable {
     let bundleID: String
     let name: String
     let icon: NSImage?
+    let isOffInSystemSettings: Bool
 
     var id: String {
         bundleID
+    }
+
+    static func rows(
+        allowance: [String: Bool],
+        selected: [String],
+        applicationURL: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    ) -> [HiddenBarAppRow] {
+        Set(allowance.keys).union(selected).compactMap { bundleID -> HiddenBarAppRow? in
+            let url = applicationURL(bundleID)
+            guard url != nil || selected.contains(bundleID) else { return nil }
+            return HiddenBarAppRow(
+                bundleID: bundleID,
+                name: url.map { FileManager.default.displayName(atPath: $0.path) } ?? bundleID,
+                icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) },
+                isOffInSystemSettings: allowance[bundleID] == false
+            )
+        }
+        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }

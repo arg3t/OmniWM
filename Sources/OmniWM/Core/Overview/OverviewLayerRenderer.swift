@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import QuartzCore
@@ -9,6 +9,7 @@ final class OverviewLayerRenderer {
     typealias Colors = OverviewRenderStyle.Colors
     typealias Metrics = OverviewRenderStyle.Metrics
     static let searchPlaceholder = String(localized: "Type to search...")
+    static let closeRevealKey = "overview.closeReveal"
 
     let root = CALayer()
     private let backdropGroup = CALayer()
@@ -21,6 +22,7 @@ final class OverviewLayerRenderer {
     var reflowTransition: OverviewNativeTransition?
     private var reflowGeneration: UInt64 = 0
     var reflowArrivals: Set<WindowHandle> = []
+    let camera = OverviewPinchCamera()
     let content = CALayer()
     let workspaceChrome = CALayer()
     private let cards = CALayer()
@@ -50,7 +52,8 @@ final class OverviewLayerRenderer {
         root.addSublayer(backdropGroup)
         backdropGroup.addSublayer(backdrop)
         root.addSublayer(completionLayer)
-        root.addSublayer(content)
+        root.addSublayer(camera.layer)
+        camera.layer.addSublayer(content)
         content.addSublayer(workspaceChrome)
         content.addSublayer(cards)
         content.addSublayer(overflowPills)
@@ -139,6 +142,11 @@ final class OverviewLayerRenderer {
         animation.toValue = 1
         animation.delegate = completion
         completionLayer.add(animation, forKey: "overview.completion")
+        root.removeAnimation(forKey: Self.closeRevealKey)
+        if let reveal = transition.makeCloseReveal() {
+            reveal.beginTime = root.convertTime(transition.startTime, from: nil)
+            root.add(reveal, forKey: Self.closeRevealKey)
+        }
     }
 
     func cancelAnimation() {
@@ -146,6 +154,12 @@ final class OverviewLayerRenderer {
         reflowTransition = nil
         reflowArrivals.removeAll(keepingCapacity: true)
         completionLayer.removeAnimation(forKey: "overview.completion")
+        if root.animation(forKey: Self.closeRevealKey) != nil {
+            OverviewRenderer.withoutAnimation {
+                root.opacity = OverviewLayerMotion.displayedOpacity(of: root, animationKey: Self.closeRevealKey)
+                root.removeAnimation(forKey: Self.closeRevealKey)
+            }
+        }
         for layer in [backdropGroup, content, workspaceChrome, overflowPills, dropTarget, selectionOutline, search] {
             OverviewLayerMotion.remove(from: layer)
         }
@@ -180,6 +194,7 @@ final class OverviewLayerRenderer {
         let visible = visibleContentRect(for: layout, state: state)
         OverviewRenderer.withoutAnimation {
             root.frame = state.bounds
+            root.opacity = 1
             backdropGroup.frame = root.bounds
             glassLayer?.opacity = Float(state.progress)
             backdrop.frame = root.bounds
@@ -215,8 +230,9 @@ final class OverviewLayerRenderer {
 
     func updateHover(from previous: WindowHandle?, layout: OverviewLayout, state: OverviewRenderState) {
         OverviewRenderer.withoutAnimation {
-            for handle in [previous, state.hoveredWindowHandle].compactMap({ $0 }) {
-                guard let window = layout.window(for: handle) else { continue }
+            let handles: InlineArray<2, WindowHandle?> = [previous, state.hoveredWindowHandle]
+            for index in handles.indices {
+                guard let handle = handles[index], let window = layout.window(for: handle) else { continue }
                 windowLayers[handle]?.updateEmphasis(window, state: state)
             }
         }

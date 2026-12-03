@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -206,6 +206,7 @@ extension NiriLayoutEngine {
         previousProjectedAnchor: NiriProjectedViewportAnchor? = nil
     ) {
         assertSanctionedMutation()
+        guard !isLiveColumnMoveActive(in: context.workspaceId) else { return }
         if !projectionExclusions(in: context.workspaceId).isEmpty {
             ensureProjectedSelectionVisible(
                 node: node,
@@ -221,7 +222,8 @@ extension NiriLayoutEngine {
             in: context.workspaceId,
             workingFrame: context.workingFrame,
             gaps: context.gaps,
-            orientation: context.orientation
+            orientation: context.orientation,
+            motion: context.motion
         )
         let containers = columns(in: context.workspaceId)
         guard !containers.isEmpty else { return }
@@ -249,11 +251,11 @@ extension NiriLayoutEngine {
             containerIndex: targetIdx,
             containers: containers,
             context: context,
-            animate: true,
             centerMode: settings.centerFocusedColumn,
             alwaysCenterSingleColumn: settings.alwaysCenterSingleColumn,
             animationConfig: animationConfig,
             fromContainerIndex: prevIdx,
+            edges: viewportEdgeRules(in: context.workspaceId),
             scale: scale,
             viewFrame: viewFrame
         )
@@ -263,8 +265,17 @@ extension NiriLayoutEngine {
         in workspaceId: WorkspaceDescriptor.ID,
         workingFrame: CGRect,
         gaps: CGFloat,
-        orientation: Monitor.Orientation
+        orientation: Monitor.Orientation,
+        motion: MotionSnapshot? = nil
     ) {
+        reconcilePrimarySpanFit(
+            in: workspaceId,
+            workingFrame: workingFrame,
+            gaps: gaps,
+            orientation: orientation,
+            motion: motion
+        )
+        applyEdgePeekCaps(in: workspaceId, workingFrame: workingFrame, gap: gaps)
         for container in columns(in: workspaceId) {
             switch orientation {
             case .horizontal where container.cachedWidth <= 0:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -14,6 +14,29 @@ final class LaunchOverlayTests: XCTestCase {
         XCTAssertEqual(completions, 1)
     }
 
+    func testPlaysOncePerVersionWhileAnimationsAreEnabled() {
+        XCTAssertTrue(shouldPlay(playedVersion: nil, currentVersion: "0.7.6", animationsEnabled: true))
+        XCTAssertTrue(shouldPlay(playedVersion: "0.7.5", currentVersion: "0.7.6", animationsEnabled: true))
+        XCTAssertFalse(shouldPlay(playedVersion: "0.7.6", currentVersion: "0.7.6", animationsEnabled: true))
+    }
+
+    func testSkipsWhileAnimationsAreDisabled() {
+        XCTAssertFalse(shouldPlay(playedVersion: nil, currentVersion: "0.7.6", animationsEnabled: false))
+        XCTAssertFalse(shouldPlay(playedVersion: "0.7.5", currentVersion: "0.7.6", animationsEnabled: false))
+    }
+
+    func testPlayedVersionPersistsAcrossRuntimeStateReloads() {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OmniWMLaunchOverlay-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = RuntimeStateStore(directory: root, deferSaves: false)
+        XCTAssertNil(writer.launchOverlayPlayedVersion)
+
+        writer.launchOverlayPlayedVersion = "0.7.6"
+
+        XCTAssertEqual(RuntimeStateStore(directory: root, deferSaves: false).launchOverlayPlayedVersion, "0.7.6")
+    }
+
     func testLaunchLockupImageIsNonEmpty() {
         let image = OmniWMBrandMark.launchLockupImage
         XCTAssertTrue(image.isValid)
@@ -25,8 +48,7 @@ final class LaunchOverlayTests: XCTestCase {
         XCTAssertGreaterThan(OmniWMBrandMark.launchLockupAspect, 0)
         XCTAssertEqual(
             OmniWMBrandMark.launchLockupAspect,
-            image.size.width / image.size.height,
-            accuracy: 0.001
+            image.size.width / image.size.height
         )
     }
 
@@ -59,17 +81,17 @@ final class LaunchOverlayTests: XCTestCase {
             XCTAssertEqual(track.opacities.count, count)
             XCTAssertEqual(track.timings.count, count - 1)
             XCTAssertEqual(track.times, track.times.sorted())
-            XCTAssertEqual(track.times.first ?? -1, 0, accuracy: 1e-9)
+            XCTAssertEqual(track.times.first ?? -1, 0)
             XCTAssertEqual(
                 track.times.last ?? -1,
-                LaunchTextChoreography.exitWindow.lowerBound,
-                accuracy: 1e-9
+                LaunchTextChoreography.exitWindow.lowerBound
             )
         }
     }
 
     func testTextChoreographyWindowsAreOrderedWithinTotalDuration() {
         let windows = [
+            LaunchTextChoreography.backdropEntryWindow,
             LaunchTextChoreography.taglineEntryWindow,
             LaunchTextChoreography.swapWindows[0],
             LaunchTextChoreography.swapWindows[1],
@@ -92,14 +114,14 @@ final class LaunchOverlayTests: XCTestCase {
         ]
         for bounds in boundsCases {
             let layout = LaunchOverlayLayout(bounds: bounds)
-            XCTAssertEqual(layout.taglineRect.midX, bounds.midX, accuracy: 0.001)
+            XCTAssertEqual(layout.taglineRect.midX, bounds.midX)
             XCTAssertLessThan(layout.taglineRect.maxY, layout.lockupRect.minY)
             XCTAssertTrue(bounds.contains(layout.taglineRect))
             XCTAssertTrue(bounds.contains(layout.tickerClipRect))
             XCTAssertTrue(layout.tickerClipRect.contains(layout.tickerRect))
-            XCTAssertEqual(layout.prefixRect.minX, layout.taglineRect.minX, accuracy: 0.001)
+            XCTAssertEqual(layout.prefixRect.minX, layout.taglineRect.minX)
             XCTAssertGreaterThan(layout.tickerRect.minX, layout.prefixRect.maxX)
-            XCTAssertEqual(layout.tickerRect.maxX, layout.taglineRect.maxX, accuracy: 0.001)
+            XCTAssertEqual(layout.tickerRect.maxX, layout.taglineRect.maxX)
         }
     }
 
@@ -110,5 +132,13 @@ final class LaunchOverlayTests: XCTestCase {
             .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
             .max() ?? 0
         XCTAssertGreaterThanOrEqual(layout.tickerRect.width, widestWord)
+    }
+
+    private func shouldPlay(playedVersion: String?, currentVersion: String, animationsEnabled: Bool) -> Bool {
+        LaunchOverlayController.shouldPlay(
+            playedVersion: playedVersion,
+            currentVersion: currentVersion,
+            animationsEnabled: animationsEnabled
+        )
     }
 }

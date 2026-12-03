@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -40,9 +40,8 @@ final class TabRailIconView: NSVisualEffectView {
         refreshAppearance()
     }
 
-    @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        nil
     }
 
     override func hitTest(_: NSPoint) -> NSView? {
@@ -78,7 +77,7 @@ final class TabRailIconView: NSVisualEffectView {
         let membershipChanged = tokens != nextTokens || rows.count != tabs.count
         let activeChanged = self.activeVisualIndex != activeVisualIndex
         if membershipChanged {
-            rebuildRows(tokens: nextTokens)
+            rebuildRows(tabs: tabs, tokens: nextTokens)
         }
         self.activeVisualIndex = activeVisualIndex
         updateSelection(animate: activeChanged && !membershipChanged)
@@ -122,6 +121,16 @@ final class TabRailIconView: NSVisualEffectView {
         return TabRailLayout(railRect: viewport, barRect: viewport, items: items)
     }
 
+    func visualIndex(at point: CGPoint, in view: NSView) -> Int? {
+        let viewport = convert(bounds, to: view)
+        guard viewport.contains(point) else { return nil }
+        for index in rows.indices {
+            let hit = document.convert(rows[index].frame, to: view).intersection(viewport)
+            if !hit.isEmpty, hit.contains(point) { return index }
+        }
+        return nil
+    }
+
     func refreshAppearance() {
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         material = reduceTransparency ? .windowBackground : .hudWindow
@@ -154,17 +163,18 @@ final class TabRailIconView: NSVisualEffectView {
         path.stroke()
     }
 
-    private func rebuildRows(tokens nextTokens: [WindowToken?]) {
+    private func rebuildRows(tabs: [TabRailTabInfo], tokens nextTokens: [WindowToken?]) {
         var reusable: [WindowToken: TabRailIconRowView] = [:]
         for (token, row) in zip(tokens, rows) {
             if let token { reusable[token] = row }
             row.removeFromSuperview()
         }
         tokens = nextTokens
-        rows = tokens.map { token in
-            let row = token.flatMap { reusable.removeValue(forKey: $0) }
+        rows = tabs.map { tab in
+            let row = tab.token.flatMap { reusable.removeValue(forKey: $0) }
                 ?? TabRailIconRowView(
-                    image: token.flatMap { appInfoCache.info(for: $0.pid)?.icon }, motionPolicy: motionPolicy
+                    image: tab.icon ?? tab.token.flatMap { appInfoCache.info(for: $0.pid)?.icon },
+                    motionPolicy: motionPolicy
                 )
             document.addSubview(row)
             return row

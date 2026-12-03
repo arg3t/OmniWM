@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/BarutSRB/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -23,7 +23,8 @@ final class StackLayoutHandler {
                       workspaceId: workspaceId,
                       monitor: monitor,
                       resolveConstraints: false,
-                      isActiveWorkspace: controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id)?.id == workspaceId
+                      isActiveWorkspace: controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id)?
+                          .id == workspaceId
                   )
             else {
                 continue
@@ -101,15 +102,15 @@ final class StackLayoutHandler {
         guard let current = engine.selectedToken(in: workspaceId)
             ?? controller.workspaceManager.lastFocusedToken(in: workspaceId)
             ?? engine.orderedTokens(in: workspaceId).first(where: eligibleTokens.contains),
-              let target = engine.neighbor(
-                  of: current,
-                  direction: direction,
-                  among: eligibleTokens,
-                  in: workspaceId
-              ),
-              controller.workspaceManager.withEngineMutationScope(in: workspaceId, {
-                  engine.activate(target, in: workspaceId)
-              })
+            let target = engine.neighbor(
+                of: current,
+                direction: direction,
+                among: eligibleTokens,
+                in: workspaceId
+            ),
+            controller.workspaceManager.withEngineMutationScope(in: workspaceId, {
+                engine.activate(target, in: workspaceId)
+            })
         else {
             return false
         }
@@ -151,7 +152,7 @@ final class StackLayoutHandler {
         guard let controller, let engine = controller.stackEngine,
               let workspaceId = controller.activeWorkspace()?.id,
               let token = engine.selectedToken(in: workspaceId)
-                  ?? controller.workspaceManager.lastFocusedToken(in: workspaceId)
+              ?? controller.workspaceManager.lastFocusedToken(in: workspaceId)
         else {
             return
         }

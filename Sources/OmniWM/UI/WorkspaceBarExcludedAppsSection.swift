@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import SwiftUI
 
@@ -36,6 +36,7 @@ struct WorkspaceBarExcludedAppsSection: View {
 
     var body: some View {
         Section("Excluded Apps — All Monitors") {
+            SettingsCaption(localized: "Shared by all styles")
             SettingsCaption(
                 localized: "Excluded apps stay running and fully managed by OmniWM. Only their workspace-bar representation is removed on every monitor."
             )
@@ -47,6 +48,7 @@ struct WorkspaceBarExcludedAppsSection: View {
                     Toggle(isOn: exclusionBinding(for: candidate.bundleID)) {
                         WorkspaceBarExcludedAppRow(candidate: candidate)
                     }
+                    .settingsField(.workspaceBarExcludedBundleIDs, row: candidate.bundleID)
                 }
             }
 
@@ -58,6 +60,7 @@ struct WorkspaceBarExcludedAppsSection: View {
                 Button("Add", action: addBundleID)
                     .disabled(!canAddBundleID)
             }
+            .settingsField(.workspaceBarExcludedBundleIDs)
         }
     }
 

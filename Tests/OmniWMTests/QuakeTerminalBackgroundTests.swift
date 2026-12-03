@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -43,6 +43,50 @@ final class QuakeTerminalBackgroundTests: XCTestCase {
         XCTAssertEqual(container.subviews.count, 2)
         XCTAssertTrue(container.subviews.first === glass)
         XCTAssertEqual(effect.style, .clear)
+    }
+
+    func testGlassUsesNativeQuakeWindowCornerRadius() throws {
+        let window = QuakeTerminalWindow()
+        defer { window.close() }
+        let cornerRadiusKey = "_cornerRadius"
+        guard window.responds(to: Selector(cornerRadiusKey)) else {
+            XCTFail("Native window corner radius is unavailable")
+            return
+        }
+        let radius = try XCTUnwrap(window.value(forKey: cornerRadiusKey) as? CGFloat)
+        let container = try XCTUnwrap(window.contentView)
+        let background = makeBackground()
+        XCTAssertTrue(background.updateAppearance(appearance(backgroundBlur: -1)))
+
+        background.reconcile(in: container, window: window)
+
+        let glass = try XCTUnwrap(container.subviews.first as? QuakeTerminalGlassView)
+        let effect = try XCTUnwrap(glass.subviews.first as? NSGlassEffectView)
+        XCTAssertEqual(effect.cornerRadius, radius)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    func testGlassPropagatesNativeCornersAndRejectsInvalidRadii() throws {
+        let window = QuakeCornerRadiusTestWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let glass = QuakeTerminalGlassView(frame: CGRect(x: 0, y: 0, width: 500, height: 300))
+        window.contentView = glass
+        let effect = try XCTUnwrap(glass.subviews.first as? NSGlassEffectView)
+        let cases: [(CGFloat, CGFloat)] = [(37, 37), (0.01, 0.01), (0, 0), (-1, 0), (.nan, 0), (.infinity, 0)]
+
+        for (radius, expected) in cases {
+            window.reportedRadius = radius
+            glass.configure(style: .clear, backgroundColor: .black, backgroundOpacity: 0.8, isKeyWindow: true)
+
+            XCTAssertEqual(effect.cornerRadius, expected)
+        }
+        XCTAssertFalse(window.isVisible)
     }
 
     func testLosingAppearanceOrGlassStyleRemovesTheGlassView() throws {
@@ -125,6 +169,11 @@ final class QuakeTerminalBackgroundTests: XCTestCase {
     private func makeBackground() -> QuakeTerminalBackground {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("OmniWMQuakeBackgroundTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: root.path) {
+                try FileManager.default.removeItem(at: root)
+            }
+        }
         let settings = SettingsStore(
             persistence: SettingsFilePersistence(
                 directory: root.appendingPathComponent("config", isDirectory: true),
@@ -138,5 +187,14 @@ final class QuakeTerminalBackgroundTests: XCTestCase {
             autosaveEnabled: false
         )
         return QuakeTerminalBackground(settings: settings)
+    }
+}
+
+@MainActor
+private final class QuakeCornerRadiusTestWindow: NSWindow {
+    var reportedRadius: CGFloat = 0
+
+    @objc(_cornerRadius) func nativeCornerRadius() -> CGFloat {
+        reportedRadius
     }
 }

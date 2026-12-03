@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import SwiftUI
@@ -7,27 +7,6 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum WorkspaceBarIconOverrideEdits {
-    @discardableResult
-    static func applySelection(
-        _ selectedURL: URL?,
-        bundleID: String,
-        settings: SettingsStore,
-        refresh: (Bool) -> Void
-    ) -> Bool {
-        guard let selectedURL,
-              let bundleID = WorkspaceBarAppCandidates.normalizedBundleID(bundleID)
-        else {
-            return false
-        }
-
-        return applySource(
-            .file(selectedURL.standardizedFileURL.path),
-            bundleID: bundleID,
-            settings: settings,
-            refresh: refresh
-        )
-    }
-
     @discardableResult
     static func applySource(
         _ source: WorkspaceBarIconOverrideSource,
@@ -87,6 +66,7 @@ struct WorkspaceBarIconOverridesSection: View {
 
     var body: some View {
         Section("App Icon Overrides — All Monitors") {
+            SettingsCaption(localized: "Shared by all styles")
             SettingsCaption(
                 localized: "Choose an icon packaged inside an app, or select an image file. Runtime-generated Dock icons may not be available. Other OmniWM surfaces keep the standard icon."
             )
@@ -111,6 +91,7 @@ struct WorkspaceBarIconOverridesSection: View {
                             removeOverride(for: candidate.bundleID)
                         }
                     )
+                    .settingsField(.workspaceBarIconOverrides, member: candidate.bundleID)
                 }
             }
 
@@ -125,6 +106,7 @@ struct WorkspaceBarIconOverridesSection: View {
                     WorkspaceBarAppCandidates.normalizedBundleID(newBundleID) == nil
                 )
             }
+            .settingsField(.workspaceBarIconOverrides)
         }
         .sheet(item: $iconPickerRequest) { request in
             WorkspaceBarAppIconPicker(

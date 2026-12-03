@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
-import Foundation
 import OmniWMIPC
 
 @MainActor
@@ -15,70 +14,40 @@ struct IPCWindowRequestExecutor {
     }
 
     func handle(_ request: IPCWindowRequest) -> ExternalCommandResult {
-        if let guardResult = IPCCommandValidation.controllerState(controller) {
-            return guardResult
-        }
-
-        switch IPCWindowOpaqueID.validate(request.windowId, expectingSessionToken: sessionToken) {
-        case .invalid:
-            return .invalidArguments
-        case .stale:
-            return .staleWindowId
-        case let .valid(pid, windowId):
-            let token = WindowToken(pid: pid, windowId: windowId)
-            switch request.name {
-            case .focus:
-                return controller.windowActionHandler.focusWindowFromBar(token: token)
-                    ? .executed
-                    : .notFound
-            case .navigate:
-                guard let handle = controller.workspaceManager.handle(for: token) else {
-                    return .notFound
-                }
-                return controller.windowActionHandler.navigateToWindow(handle: handle)
-                    ? .executed
-                    : .notFound
-            case .summonRight:
-                guard let handle = controller.workspaceManager.handle(for: token) else {
-                    return .notFound
-                }
-                return controller.windowActionHandler.summonWindowRight(handle: handle)
-                    ? .executed
-                    : .notFound
-            case .close:
-                guard let handle = controller.workspaceManager.handle(for: token) else { return .notFound }
-                return controller.windowActionHandler.closeWindow(handle: handle) ? .executed : .windowActionFailed
-            case .moveToWorkspace:
-                guard let target = request.workspaceTarget else { return .invalidArguments }
-                guard let handle = controller.workspaceManager.handle(for: token) else { return .notFound }
-                return moveWindow(handle, to: target)
-            }
-        }
+        if let refusal = controller.automationRefusal { return refusal }
+        guard let address = IPCWindowOpaqueID.decode(request.windowId) else { return .invalidArguments }
+        guard address.sessionToken == sessionToken else { return .staleWindowId }
+        guard let action = WindowAction(request) else { return .invalidArguments }
+        return controller.performWindowAction(action, on: WindowToken(pid: address.pid, windowId: address.windowId))
     }
+}
 
-    private func moveWindow(_ handle: WindowHandle, to target: WorkspaceTarget) -> ExternalCommandResult {
-        let rawWorkspaceID: String
-        switch IPCCommandValidation.workspaceTarget(target, controller: controller) {
-        case let .failure(result):
-            return result
-        case let .success(resolved):
-            rawWorkspaceID = resolved
+extension WindowAction {
+    init?(_ request: IPCWindowRequest) {
+        let change = request.change.map(NiriSizeChange.init(ipc:))
+        let forward = request.cycle.map { $0 == .forward }
+        let action: WindowAction? = switch request.name {
+        case .focus: .focus
+        case .navigate: .navigate
+        case .summonRight: .summonRight
+        case .close: .close
+        case .moveToWorkspace: request.workspaceTarget.map { .moveToWorkspace($0) }
+        case .moveColumnToFirst: .moveColumn(.first)
+        case .moveColumnToLast: .moveColumn(.last)
+        case .moveColumnToIndex: request.columnIndex.flatMap { $0 >= 1 ? .moveColumn(.index($0)) : nil }
+        case .moveColumn: request.direction.map { .moveColumn(.direction(Direction(ipc: $0))) }
+        case .toggleContainerFullPrimarySpan: .toggleContainerFullPrimarySpan
+        case .setContainerPrimarySpan: change.map { .setContainerPrimarySpan($0) }
+        case .setWindowPrimarySpan: change.map { .setWindowPrimarySpan($0) }
+        case .cycleWindowPrimarySpan: forward.map { .cycleWindowPrimarySpan(forward: $0) }
+        case .setWindowSecondarySpan: change.map { .setWindowSecondarySpan($0) }
+        case .resetWindowSecondarySpan: .resetWindowSecondarySpan
+        case .cycleWindowSecondarySpan: forward.map { .cycleWindowSecondarySpan(forward: $0) }
+        case .toggleColumnTabbed: .toggleColumnTabbed
+        case .toggleFloating: .toggleFloating
+        case .assignToScratchpad: request.scratchpadIndex.flatMap(ScratchpadIndex.init).map { .assignToScratchpad($0) }
         }
-        guard let targetWorkspaceId = controller.workspaceManager.workspaceId(
-            for: rawWorkspaceID,
-            createIfMissing: false
-        ) else { return .notFound }
-        guard !IPCCommandValidation.isAlreadyOnWorkspace(
-            handle.id,
-            rawWorkspaceID: rawWorkspaceID,
-            controller: controller
-        ) else { return .noChange }
-        if case .changed = controller.workspaceNavigationHandler.commitWindowMove(
-            handle: handle,
-            toWorkspaceId: targetWorkspaceId
-        ) {
-            return .executed
-        }
-        return .workspaceStateConflict
+        guard let action else { return nil }
+        self = action
     }
 }

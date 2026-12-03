@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -9,10 +9,12 @@ import XCTest
 
 @MainActor
 private final class IdentityOrderingGate {
+    let reached = XCTestExpectation(description: "Identity rebind reached its gate")
     private var released = false
     private var continuations: [CheckedContinuation<Void, Never>] = []
 
     func wait() async {
+        reached.fulfill()
         guard !released else { return }
         await withCheckedContinuation { continuations.append($0) }
     }
@@ -28,10 +30,6 @@ private final class IdentityOrderingGate {
 
 @MainActor
 final class ManagedWindowIdentityOrderingTests: XCTestCase {
-    private enum WaitError: Error {
-        case timedOut
-    }
-
     @MainActor
     private struct Fixture {
         let controller: WMController
@@ -83,7 +81,6 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         }
         var calls: [WindowToken] = []
         var sources: [WindowToken] = []
-        var bFinalizing = false
         fixture.handler.managedWindowIdentityRebindAcknowledgementProvider = { source, target in
             sources.append(source.token)
             calls.append(target.token)
@@ -92,14 +89,14 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         }
         fixture.handler.managedWindowIdentityRebindFinalizationProvider = { _, target in
             if target.token == fixture.predecessor {
-                bFinalizing = true
                 await bFinalization.wait()
             }
             return true
         }
 
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [bAcknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
         let attempt = fixture.handler.admissionRetryStateByWindowId[UInt32(fixture.successor.windowId)]?.attempt
         for _ in 0 ..< 3 {
@@ -119,14 +116,14 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         assertCanonical(fixture, token: fixture.original)
 
         bAcknowledgement.release()
-        try await waitFor { bFinalizing }
+        await fulfillment(of: [bFinalization.reached], timeout: failureBound)
         await rescan(fixture, selected: fixture.successor, visible: [fixture.predecessor, fixture.successor])
         XCTAssertEqual(calls, [fixture.predecessor])
         assertPreservedSource(fixture, target: fixture.successor, expected: fixture.predecessor)
         assertCanonical(fixture, token: fixture.predecessor)
 
         bFinalization.release()
-        try await waitFor { calls.count == 2 }
+        await fulfillment(of: [cAcknowledgement.reached], timeout: failureBound)
         XCTAssertEqual(calls, [fixture.predecessor, fixture.successor])
         XCTAssertEqual(sources, [fixture.original, fixture.predecessor])
         await rescan(fixture, selected: fixture.successor, visible: [fixture.predecessor, fixture.successor])
@@ -160,10 +157,15 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { bAttempts == 1 }
+        await fulfillment(of: [firstAttempt.reached], timeout: failureBound)
+        XCTAssertEqual(bAttempts, 1)
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
+        let failedAttempt = try rebindTask(fixture.predecessor, fixture: fixture)
         firstAttempt.release()
-        try await waitFor { bAttempts == 2 }
+        await failedAttempt.value
+        XCTAssertNotEqual(try rebindTask(fixture.predecessor, fixture: fixture), failedAttempt)
+        XCTAssertTrue(fixture.handler.dispatchAdmissionRetry(windowId: UInt32(fixture.predecessor.windowId)))
+        await fulfillment(of: [secondAttempt.reached], timeout: failureBound)
         XCTAssertEqual(calls, [fixture.predecessor, fixture.predecessor])
         assertCanonical(fixture, token: fixture.original)
         secondAttempt.release()
@@ -205,7 +207,8 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         XCTAssertLessThan(predecessorOrder, successorOrder)
         XCTAssertTrue(fixture.handler.retryAdmissionAfterFrameChange(windowId: UInt32(fixture.successor.windowId)))
         XCTAssertTrue(fixture.handler.retryAdmissionAfterFrameChange(windowId: UInt32(fixture.predecessor.windowId)))
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         assertCanonical(fixture, token: fixture.original)
         acknowledgement.release()
         try await waitUntilSettled(fixture.successor, fixture: fixture)
@@ -230,14 +233,17 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
+        let cancelledRebind = try rebindTask(fixture.predecessor, fixture: fixture)
         fixture.handler.cancelCreatedWindowRetry(windowId: UInt32(fixture.predecessor.windowId))
         XCTAssertTrue(fixture.handler.retryAdmissionAfterFrameChange(windowId: UInt32(fixture.successor.windowId)))
         await rescan(fixture, selected: fixture.successor, visible: [fixture.original, fixture.successor])
         XCTAssertEqual(calls, [fixture.predecessor])
         assertCanonical(fixture, token: fixture.original)
         acknowledgement.release()
+        await cancelledRebind.value
         try await waitUntilSettled(fixture.successor, fixture: fixture)
         XCTAssertEqual(calls, [fixture.predecessor, fixture.successor])
         XCTAssertEqual(sources, [fixture.original, fixture.original])
@@ -258,7 +264,8 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
         fixture.handler.handleRemoved(
             pid: fixture.successor.pid,
@@ -298,7 +305,8 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
         try enqueue(fixture.successor, from: fixture.original, axRef: replacementRef, fixture: fixture)
         fixture.handler.handleRemoved(
@@ -312,10 +320,9 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         XCTAssertEqual(calls, [fixture.predecessor, fixture.successor])
         XCTAssertEqual(successorSource, fixture.predecessor)
         XCTAssertTrue(successorUsedNewIncarnation)
-        XCTAssertTrue(CFEqual(
-            try XCTUnwrap(fixture.manager.entry(for: fixture.successor)).axRef.element,
-            replacementRef.element
-        ))
+        let successorEntry = try XCTUnwrap(fixture.manager.entry(for: fixture.successor))
+        let successorReference = try XCTUnwrap(successorEntry.axRef)
+        XCTAssertTrue(CFEqual(successorReference.element, replacementRef.element))
         assertCanonical(fixture, token: fixture.successor)
     }
 
@@ -351,9 +358,10 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { calls == [fixture.predecessor] }
+        await fulfillment(of: [firstAcknowledgement.reached], timeout: failureBound)
+        XCTAssertEqual(calls, [fixture.predecessor])
         try enqueue(replacement, from: sibling, axRef: replacementRef, fixture: fixture)
-        try await waitFor { calls.count == 2 }
+        await fulfillment(of: [secondAcknowledgement.reached], timeout: failureBound)
         XCTAssertEqual(calls, [fixture.predecessor, replacement])
         secondAcknowledgement.release()
         try await waitUntilSettled(replacement, fixture: fixture)
@@ -376,7 +384,6 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
             acknowledgement.release()
             fixture.stop()
         }
-        var predecessorStarted = false
         var focusReads: [pid_t] = []
         let successorRef = try XCTUnwrap(fixture.refs[fixture.successor])
         fixture.controller.factResolver.factProvider = { pid in
@@ -387,13 +394,12 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         fixture.controller.eventIntake.open(sink: fixture.controller.eventInterpreter)
         fixture.handler.managedWindowIdentityRebindAcknowledgementProvider = { _, target in
             if target.token == fixture.predecessor {
-                predecessorStarted = true
                 await acknowledgement.wait()
             }
             return true
         }
         try enqueue(fixture.predecessor, from: fixture.original, fixture: fixture)
-        try await waitFor { predecessorStarted }
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
         try enqueue(fixture.successor, from: fixture.original, fixture: fixture)
         XCTAssertTrue(fixture.handler.retainFocusedAdmissionContinuation(
             .init(
@@ -412,6 +418,197 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         XCTAssertEqual(fixture.manager.nativeManagedFocusToken, fixture.successor)
         XCTAssertEqual(fixture.manager.borderFocusToken, fixture.successor)
         assertCanonical(fixture, token: fixture.successor)
+    }
+
+    func testLiveReplacementAppliesNewMinimizedStateBeforeFinalization() async throws {
+        let fixture = try await makeFixture(suffix: 8)
+        defer { fixture.stop() }
+        let replacement = fixture.predecessor
+        let windowId = UInt32(replacement.windowId)
+        let handler = fixture.handler
+        handler.windowSubscriptionProvider = { _ in true }
+        handler.managedWindowIdentityRebindAcknowledgementProvider = { _, _ in true }
+        handler.rebindMinimizationProvider = { _ in nil }
+        handler.managedWindowIdentityRebindFinalizationProvider = { _, target in
+            XCTAssertTrue(fixture.manager.isWindowSuppressedByMacOS(target.token))
+            return true
+        }
+        let candidate = AXEventHandler.PreparedCreate(
+            windowId: windowId, token: replacement, axRef: try XCTUnwrap(fixture.refs[replacement]),
+            ruleEffects: .none, admissionHints: .none, appFullscreen: false, isMinimized: true,
+            replacementMetadata: fixture.metadata,
+            structuralReplacementMatch: .init(
+                token: fixture.original, workspaceId: fixture.workspaceId, source: .liveInvisible
+            )
+        )
+        handler.retainPreparedWindowSubscription(windowId)
+
+        XCTAssertTrue(handler.completeLiveStructuralReplacementCreate(candidate))
+        XCTAssertTrue(handler.retryAdmissionAfterFrameChange(windowId: windowId))
+        try await waitUntilSettled(replacement, fixture: fixture)
+
+        XCTAssertNil(fixture.manager.entry(for: fixture.original))
+        XCTAssertTrue(fixture.manager.handle(for: replacement) === fixture.handle)
+        XCTAssertTrue(fixture.manager.isWindowSuppressedByMacOS(replacement))
+        XCTAssertTrue(fixture.controller.axManager.isWindowNativeSuppressed(replacement))
+    }
+
+    func testLiveReplacementRefreshesMinimizationWhileAwaitingAXRebind() async throws {
+        try await assertLiveReplacementRefreshesMinimizedState(
+            fixture: makeFixture(suffix: 10), initiallyMinimized: false, deliversNotification: true
+        )
+    }
+
+    func testLiveReplacementRefreshesRestoreWhileAwaitingAXRebindWithoutNotification() async throws {
+        try await assertLiveReplacementRefreshesMinimizedState(
+            fixture: makeFixture(suffix: 11), initiallyMinimized: true, deliversNotification: false
+        )
+    }
+
+    private func assertLiveReplacementRefreshesMinimizedState(
+        fixture: Fixture, initiallyMinimized: Bool, deliversNotification: Bool
+    ) async throws {
+        let acknowledgement = IdentityOrderingGate()
+        defer {
+            acknowledgement.release()
+            fixture.stop()
+        }
+        let replacement = fixture.predecessor
+        let windowId = UInt32(replacement.windowId)
+        let axRef = try XCTUnwrap(fixture.refs[replacement])
+        let handler = fixture.handler
+        let expectedMinimized = !initiallyMinimized
+        var currentMinimized = initiallyMinimized
+        handler.managedWindowIdentityRebindAcknowledgementProvider = { _, _ in
+            await acknowledgement.wait()
+            return true
+        }
+        handler.rebindMinimizationProvider = { [weak manager = fixture.manager] window in
+            XCTAssertEqual(window, axRef)
+            XCTAssertNil(manager?.entry(for: replacement))
+            return WindowMinimizationObservation(isMinimized: currentMinimized, sequence: 2)
+        }
+        handler.managedWindowIdentityRebindFinalizationProvider = { _, target in
+            XCTAssertEqual(fixture.manager.entry(for: target.token)?.observedState.isMinimized, expectedMinimized)
+            return true
+        }
+        let candidate = AXEventHandler.PreparedCreate(
+            windowId: windowId, token: replacement, axRef: axRef,
+            ruleEffects: .none, admissionHints: .none, appFullscreen: false, isMinimized: initiallyMinimized,
+            replacementMetadata: fixture.metadata,
+            structuralReplacementMatch: .init(
+                token: fixture.original, workspaceId: fixture.workspaceId, source: .liveInvisible
+            )
+        )
+        handler.retainPreparedWindowSubscription(windowId)
+        XCTAssertTrue(handler.completeLiveStructuralReplacementCreate(candidate))
+        XCTAssertTrue(handler.retryAdmissionAfterFrameChange(windowId: windowId))
+        await fulfillment(of: [acknowledgement.reached], timeout: failureBound)
+        XCTAssertNil(fixture.manager.entry(for: replacement))
+
+        currentMinimized = expectedMinimized
+        if deliversNotification {
+            handler.handleWindowMinimized(pid: replacement.pid, axRef: axRef, minimized: currentMinimized, sequence: 1)
+        }
+        acknowledgement.release()
+        try await waitUntilSettled(replacement, fixture: fixture)
+
+        XCTAssertTrue(fixture.manager.handle(for: replacement) === fixture.handle)
+        XCTAssertEqual(fixture.manager.entry(for: replacement)?.observedState.isMinimized, expectedMinimized)
+        XCTAssertEqual(fixture.controller.axManager.isWindowNativeSuppressed(replacement), expectedMinimized)
+    }
+
+    func testLiveReplacementUsesNewestMinimizationObservation() async throws {
+        let scenarios: [(sampleSequence: UInt64, expectedMinimized: Bool)] = [(1, true), (3, false)]
+        for (index, scenario) in scenarios.enumerated() {
+            let fixture = try await makeFixture(suffix: 12 + index)
+            let read = IdentityOrderingGate()
+            defer {
+                read.release()
+                fixture.stop()
+            }
+            let replacement = fixture.predecessor
+            let axRef = try XCTUnwrap(fixture.refs[replacement])
+            let handler = fixture.handler
+            handler.managedWindowIdentityRebindAcknowledgementProvider = { _, _ in true }
+            handler.managedWindowIdentityRebindFinalizationProvider = { _, _ in true }
+            handler.rebindMinimizationProvider = { _ in
+                await read.wait()
+                return WindowMinimizationObservation(isMinimized: false, sequence: scenario.sampleSequence)
+            }
+            try enqueue(replacement, from: fixture.original, fixture: fixture)
+            await fulfillment(of: [read.reached], timeout: failureBound)
+            XCTAssertNil(fixture.manager.entry(for: replacement))
+            handler.handleWindowMinimized(pid: replacement.pid, axRef: axRef, minimized: true, sequence: 2)
+            read.release()
+            try await waitUntilSettled(replacement, fixture: fixture)
+            XCTAssertEqual(
+                fixture.manager.entry(for: replacement)?.observedState.isMinimized,
+                scenario.expectedMinimized
+            )
+            XCTAssertEqual(
+                fixture.controller.axManager.isWindowNativeSuppressed(replacement),
+                scenario.expectedMinimized
+            )
+        }
+    }
+
+    func testCancelledRebindCannotCommitAfterMinimizationRead() async throws {
+        let fixture = try await makeFixture(suffix: 14)
+        let read = IdentityOrderingGate()
+        defer {
+            read.release()
+            fixture.stop()
+        }
+        let replacement = fixture.predecessor
+        let handler = fixture.handler
+        handler.managedWindowIdentityRebindAcknowledgementProvider = { _, _ in true }
+        handler.managedWindowIdentityRebindFinalizationProvider = { _, _ in
+            XCTFail("A cancelled rebind must not reach finalization")
+            return false
+        }
+        handler.rebindMinimizationProvider = { _ in
+            await read.wait()
+            return WindowMinimizationObservation(isMinimized: true, sequence: 1)
+        }
+        try enqueue(replacement, from: fixture.original, fixture: fixture)
+        await fulfillment(of: [read.reached], timeout: failureBound)
+        let task = try rebindTask(replacement, fixture: fixture)
+        task.cancel()
+        read.release()
+        await task.value
+        assertCanonical(fixture, token: fixture.original)
+        XCTAssertNil(fixture.manager.entry(for: replacement))
+    }
+
+    func testMatchedCloseOfMinimizedWindowClearsSuppressionOnReplacement() async throws {
+        let fixture = try await makeFixture(suffix: 9)
+        defer { fixture.stop() }
+        fixture.controller.hasStartedServices = false
+        let replacement = fixture.predecessor
+        let windowId = UInt32(replacement.windowId)
+        let handler = fixture.handler
+        handler.windowSubscriptionProvider = { _ in true }
+        XCTAssertTrue(handler.updateWindowMinimizedState(true, token: fixture.original, requestRefresh: false))
+        handler.enqueueManagedReplacementDestroy(
+            .init(token: fixture.original, replacementMetadata: fixture.metadata, evidence: .windowClosed)
+        )
+        let candidate = AXEventHandler.PreparedCreate(
+            windowId: windowId, token: replacement, axRef: try XCTUnwrap(fixture.refs[replacement]),
+            ruleEffects: .none, admissionHints: .none, appFullscreen: false, isMinimized: false,
+            replacementMetadata: fixture.metadata,
+            structuralReplacementMatch: .init(
+                token: fixture.original, workspaceId: fixture.workspaceId, source: .pendingDestroy
+            )
+        )
+        handler.retainPreparedWindowSubscription(windowId)
+        handler.enqueueManagedReplacementCreate(candidate)
+        await handler.awaitPendingManagedReplacementBursts()
+
+        XCTAssertNil(fixture.manager.entry(for: fixture.original))
+        XCTAssertTrue(fixture.manager.handle(for: replacement) === fixture.handle)
+        XCTAssertFalse(fixture.manager.isWindowSuppressedByMacOS(replacement))
+        XCTAssertFalse(fixture.controller.axManager.isWindowNativeSuppressed(replacement))
     }
 
     private func makeFixture(suffix: Int) async throws -> Fixture {
@@ -516,23 +713,26 @@ final class ManagedWindowIdentityOrderingTests: XCTestCase {
         }
     }
 
-    private func waitFor(_ condition: () -> Bool) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(2))
-        while !condition(), clock.now < deadline {
-            try await clock.sleep(for: .milliseconds(5))
-        }
-        if !condition() {
-            XCTFail("Identity rebind did not reach the expected phase")
-            throw WaitError.timedOut
-        }
+    private func rebindTask(_ token: WindowToken, fixture: Fixture) throws -> Task<Void, Never> {
+        try XCTUnwrap(fixture.handler.admissionRetryStateByWindowId[UInt32(token.windowId)]?.task)
     }
 
     private func waitUntilSettled(_ token: WindowToken, fixture: Fixture) async throws {
-        try await waitFor {
-            fixture.manager.entry(for: token) != nil
-                && !fixture.handler.activeAdmissionRetryWindowIds.contains(token.windowId)
+        let handler = fixture.handler
+        let windowId = UInt32(token.windowId)
+        if let source = handler.admissionRetryStateByWindowId[windowId]?.identityRebindSource?.handle,
+           let running = handler.admissionRetryStateByWindowId.values.first(where: {
+               $0.identityRebindSource?.handle === source && $0.task != nil
+           })?.task
+        {
+            await running.value
         }
+        if let target = handler.admissionRetryStateByWindowId[windowId]?.task {
+            await target.value
+        }
+        fixture.controller.eventIntake.drainNow()
+        _ = try XCTUnwrap(fixture.manager.entry(for: token))
+        XCTAssertFalse(handler.activeAdmissionRetryWindowIds.contains(token.windowId))
         await WindowAdmissionTestSupport.drainLayoutRefreshes(fixture.controller)
     }
 

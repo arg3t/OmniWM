@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -39,7 +39,9 @@ enum DiagnosticsIssueAggregator {
 
         issues.append(contentsOf: SettingsConfigDiagnostics.issues(
             directoryURL: controller.settings.settingsFileURL.deletingLastPathComponent(),
-            notice: controller.settings.configNotice
+            notice: controller.settings.configNotice,
+            tomlImport: controller.settings.tomlImportNotice,
+            scriptLoadError: controller.settings.configScriptLoadError
         ))
 
         return issues

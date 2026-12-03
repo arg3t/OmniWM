@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+#if OMNIWM_SCRIPT_ARC_AUDIT
+    import ScriptARCCounters
+#endif
 
 extension AXManager {
-    func isWindowMinimized(_ token: WindowToken) -> Bool {
-        AppAXContextRegistry.minimizedWindowTokens.contains(token)
+    func isWindowNativeSuppressed(_ token: WindowToken) -> Bool {
+        AppAXContextRegistry.nativeSuppressedWindowTokens.contains(token)
     }
 
-    func setWindowMinimized(_ minimized: Bool, token: WindowToken) {
-        guard AppAXContextRegistry.setWindowMinimized(minimized, token: token) else { return }
+    func setWindowNativeSuppressed(_ suppressed: Bool, token: WindowToken) {
+        guard AppAXContextRegistry.setWindowNativeSuppressed(suppressed, token: token) else { return }
         clearSkyLightLivePosition(for: token.windowId)
-        if minimized {
+        if suppressed {
             let deliveries = frameLedger.suppressFrameWrite(windowId: token.windowId)
             cancelPendingFrameRetry(for: token.windowId)
-            parkLedger.cancelParkFrameJobs([(pid: token.pid, windowId: token.windowId)], reason: "minimized")
+            parkLedger.cancelParkFrameJobs(
+                [(pid: token.pid, windowId: token.windowId)],
+                reason: "native-window-suppressed"
+            )
             for delivery in deliveries {
                 delivery.deliver()
             }
@@ -143,11 +149,26 @@ extension AXManager {
     @discardableResult
     func applyPositionsViaSkyLight(
         _ positions: [SkyLightPositionTarget],
-        allowInactive: Bool = false
+        allowInactive: Bool = false,
+        tracingPark: Bool = false
     ) -> SkyLight.TransactionSubmissionResult {
         let filtered = positionsAllowedToWrite(positions, allowInactive: allowInactive)
-        guard !filtered.isEmpty else { return .submitted }
-        return SkyLight.shared.batchMoveWindows(Self.windowServerPositions(filtered))
+        #if OMNIWM_SCRIPT_ARC_AUDIT
+            if !filtered.isEmpty, script_arc_placement_skylight(UInt32(filtered.count)) { return .submitted }
+        #endif
+        let result: SkyLight.TransactionSubmissionResult = filtered.isEmpty
+            ? .submitted : SkyLight.shared.batchMoveWindows(Self.windowServerPositions(filtered))
+        if tracingPark, FrameApplyTrace.shared.isActive {
+            for position in positions {
+                let eligible = filtered.contains { $0.token == position.token }
+                FrameApplyTrace.recordEvent(
+                    pid: position.token.pid, windowId: position.token.windowId,
+                    outcome: "outcome=sls-park-submission/\(eligible ? String(describing: result) : "filtered")",
+                    target: position.frame, lane: .park
+                )
+            }
+        }
+        return result
     }
 
     func positionsAllowedToWrite(
@@ -157,7 +178,7 @@ extension AXManager {
         positions.filter {
             (allowInactive || !inactiveWorkspaceWindowIds.contains($0.token.windowId))
                 && !macOSHiddenAppPIDs.contains($0.token.pid)
-                && !isWindowMinimized($0.token)
+                && !isWindowNativeSuppressed($0.token)
                 && !excludeFrameWriteForNativeTitleBarDrag(pid: $0.token.pid, windowId: $0.token.windowId)
         }
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -22,7 +22,9 @@ extension IPCAutomationManifest {
         "is-app-hidden",
         "is-scratchpad",
         "scratchpad-index",
-        "hidden-reason"
+        "hidden-reason",
+        "column-index",
+        "focus-rank"
     ]
 
     public static let workspaceFieldCatalog: [String] = [
@@ -36,7 +38,8 @@ extension IPCAutomationManifest {
         "is-visible",
         "is-current",
         "window-counts",
-        "focused-window-id"
+        "focused-window-id",
+        "columns"
     ]
 
     public static let displayFieldCatalog: [String] = [
@@ -54,7 +57,12 @@ extension IPCAutomationManifest {
         "outer-gap-top",
         "outer-gap-bottom",
         "fullscreen-uses-outer-gaps",
-        "active-workspace"
+        "active-workspace",
+        "uuid",
+        "notch",
+        "menu-bar-height",
+        "bar-frames",
+        "reserved-insets"
     ]
 
     public static let queryDescriptors: [IPCQueryDescriptor] = [
@@ -124,6 +132,10 @@ extension IPCAutomationManifest {
             fields: displayFieldCatalog
         ),
         IPCQueryDescriptor(
+            name: .dwindleTree,
+            summary: "Read the interaction workspace's Dwindle tree."
+        ),
+        IPCQueryDescriptor(
             name: .rules,
             summary: "Return persisted user window rules with normalized public fields."
         ),
@@ -146,6 +158,10 @@ extension IPCAutomationManifest {
         IPCQueryDescriptor(
             name: .capabilities,
             summary: "Return protocol, command, query, selector, and subscription capabilities."
+        ),
+        IPCQueryDescriptor(
+            name: .shellWidgets,
+            summary: "Return the Luau shell's widgets with their state, placement and any error."
         )
     ]
 

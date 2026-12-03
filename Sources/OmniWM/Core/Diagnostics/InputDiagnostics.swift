@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import CoreGraphics
@@ -24,12 +24,13 @@ struct HotkeyHealthFacts: Sendable, Equatable {
     let sideSpecificCount: Int
     let bindingCount: Int
     let bindings: [HotkeyBindingFact]
+    var keyboardMode = KeyboardModeKind.normal.rawValue
 }
 
 struct InputHealthSnapshot: Sendable, Equatable {
     let hotkey: HotkeyHealthFacts
     let mouseTapInstalled: Bool
-    let secureInputActive: Bool
+    let secureInput: SecureInputHealthFacts
     let liveModifierFlags: UInt
     let mouseTapDisableCount: Int
     let hyperTapDisableCount: Int
@@ -39,14 +40,16 @@ struct InputHealthSnapshot: Sendable, Equatable {
         var lines = [
             "hotkeyCenterRunning=\(hotkey.isRunning) hyperActive=\(hotkey.isHyperTriggerActive) "
                 +
-                "hyperTapInstalled=\(hotkey.hyperTriggerTapInstalled) capsLockRemap=\(hotkey.capsLockHyperRemapActive)",
+                "hyperTapInstalled=\(hotkey.hyperTriggerTapInstalled) capsLockRemap=\(hotkey.capsLockHyperRemapActive) "
+                + "keyboardMode=\(hotkey.keyboardMode)",
             "systemHyperTrigger=\(hotkey.systemHyperTriggerName) enabled=\(hotkey.systemHyperTriggerEnabled) "
                 + "failure=\(hotkey.systemHyperTriggerFailure ?? "none")",
             "bindings=\(hotkey.bindingCount) sideSpecific=\(hotkey.sideSpecificCount) "
                 +
                 "registrationFailures=\(hotkey.registrationFailureCount) suppressedKeys=\(hotkey.suppressedHotkeyCount)",
-            "mouseTapInstalled=\(mouseTapInstalled) secureInputActive=\(secureInputActive) "
-                + "modifierFlags=\(InputDiagnostics.modifierLabel(liveModifierFlags))",
+            "mouseTapInstalled=\(mouseTapInstalled) modifierFlags=\(InputDiagnostics.modifierLabel(liveModifierFlags))",
+            "secureInput observed=\(secureInput.observed) live=\(secureInput.live) "
+                + "subscribed=\(secureInput.subscribed) notifications=\(secureInput.notifications)",
             "tapDisables mouse=\(mouseTapDisableCount) hyper=\(hyperTapDisableCount) "
                 + "last=\(lastTapDisable?.ISO8601Format() ?? "never")"
         ]
@@ -115,7 +118,7 @@ enum InputDiagnostics {
         return InputHealthSnapshot(
             hotkey: controller.hotkeys.hotkeyHealthFacts(),
             mouseTapInstalled: MouseEventHandler._instance?.state.eventTap != nil,
-            secureInputActive: controller.secureInputMonitor.isSecureInputActive,
+            secureInput: controller.secureInputMonitor.healthFacts(),
             liveModifierFlags: NSEvent.modifierFlags.rawValue,
             mouseTapDisableCount: counters.mouseDisableCount,
             hyperTapDisableCount: counters.hyperDisableCount,

@@ -1,9 +1,11 @@
-// swift-tools-version: 6.4
+// swift-tools-version: 6.5
 import Foundation
 import PackageDescription
 
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let ghosttyMacOSLibraryDirectory = "\(packageDirectory)/Frameworks/GhosttyKit.xcframework/macos-arm64"
+let scriptARCDirectory = ProcessInfo.processInfo.environment["OMNIWM_SCRIPT_ARC_DIRECTORY"]
+let liveChecks = ProcessInfo.processInfo.environment["OMNIWM_LIVE_CHECKS"] != nil
 
 let package = Package(
     name: "OmniWM",
@@ -19,10 +21,16 @@ let package = Package(
         .executable(
             name: "omniwmctl",
             targets: ["OmniWMCtl"]
+        ),
+        .executable(name: "omniwm-metadata", targets: ["OmniWMMetadataTool"]),
+        .library(
+            name: "OmniWMNowPlaying",
+            type: .dynamic,
+            targets: ["OmniWMNowPlaying"]
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/mattt/swift-toml.git", from: "2.0.0")
+        .package(url: "https://github.com/mattt/swift-toml.git", revision: "827506c90475e82d5a7f191f950fb3025cbdc0d6")
     ],
     targets: [
         .binaryTarget(
@@ -30,17 +38,18 @@ let package = Package(
             path: "Frameworks/GhosttyKit.xcframework"
         ),
         .target(
-            name: "OmniWMIPC",
-            path: "Sources/OmniWMIPC",
+            name: "OmniWMAutomation",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .treatAllWarnings(as: .error)
             ]
         ),
         .target(
-            name: "OmniWMMenuBarAssertion",
-            path: "Sources/OmniWMMenuBarAssertion",
-            cSettings: [
+            name: "OmniWMIPC",
+            dependencies: ["OmniWMAutomation"],
+            path: "Sources/OmniWMIPC",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
                 .treatAllWarnings(as: .error)
             ]
         ),
@@ -52,6 +61,23 @@ let package = Package(
             ]
         ),
         .target(
+            name: "OmniWMAudioTap",
+            path: "Sources/OmniWMAudioTap",
+            cSettings: [
+                .treatAllWarnings(as: .error)
+            ]
+        ),
+        .target(
+            name: "OmniWMNowPlaying",
+            path: "Sources/OmniWMNowPlaying",
+            cSettings: [
+                .treatAllWarnings(as: .error)
+            ],
+            linkerSettings: [
+                .linkedFramework("Foundation")
+            ]
+        ),
+        .target(
             name: "OmniWMLauncherSPI",
             path: "Sources/OmniWMLauncherSPI",
             cSettings: [
@@ -59,25 +85,113 @@ let package = Package(
             ]
         ),
         .target(
+            name: "OmniWMWiFiSPI",
+            path: "Sources/OmniWMWiFiSPI",
+            cSettings: [
+                .treatAllWarnings(as: .error)
+            ],
+            linkerSettings: [
+                .linkedFramework("CoreWLAN")
+            ]
+        ),
+        .target(
+            name: "OmniWMLuau",
+            path: "Sources/OmniWMLuau",
+            exclude: ["LICENSE.txt", "lua_LICENSE.txt", "VERSION", "Bytecode/src/BytecodeGraph.cpp"],
+            cxxSettings: [
+                .headerSearchPath("Common/include"),
+                .headerSearchPath("Ast/include"),
+                .headerSearchPath("Bytecode/include"),
+                .headerSearchPath("Compiler/include"),
+                .headerSearchPath("VM/include"),
+                .headerSearchPath("VM/src"),
+                .unsafeFlags(["-O2"], .when(configuration: .debug)),
+                .treatAllWarnings(as: .error),
+                .treatWarning("unused-command-line-argument", as: .warning)
+            ]
+        ),
+        .target(
+            name: "OmniWMScriptHost",
+            dependencies: ["OmniWMLuau"],
+            path: "Sources/OmniWMScriptHost",
+            cxxSettings: [
+                .headerSearchPath("../OmniWMLuau/Ast/include"),
+                .headerSearchPath("../OmniWMLuau/Common/include"),
+                .unsafeFlags(["-O2"], .when(configuration: .debug)),
+                .treatAllWarnings(as: .error),
+                .treatWarning("unused-command-line-argument", as: .warning)
+            ] + (liveChecks ? [.define("OMNIWM_LIVE_CHECKS")] : [])
+        ),
+        .target(
+            name: "OmniWMMetadata",
+            dependencies: ["OmniWMScriptHost"]
+        ),
+        .executableTarget(
+            name: "OmniWMMetadataTool",
+            dependencies: ["OmniWMMetadata"],
+            path: "Scripts/OmniWMMetadataTool"
+        ),
+        .target(
+            name: "OmniWMMaterialColor",
+            path: "Sources/OmniWMMaterialColor",
+            cxxSettings: [
+                .headerSearchPath("."),
+                .treatAllWarnings(as: .error),
+                .treatWarning("unused-command-line-argument", as: .warning)
+            ]
+        ),
+        .target(
+            name: "OmniWMShellCore",
+            path: "Sources/OmniWMShellCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+                .treatAllWarnings(as: .error)
+            ]
+        ),
+        .target(
             name: "OmniWM",
             dependencies: [
                 "GhosttyKit",
+                "OmniWMAutomation",
                 "OmniWMIPC",
-                "OmniWMMenuBarAssertion",
+                "OmniWMAudioTap",
                 "OmniWMLayerCorners",
                 "OmniWMLauncherSPI",
+                "OmniWMWiFiSPI",
+                "OmniWMMaterialColor",
+                "OmniWMMetadata",
+                "OmniWMScriptHost",
+                "OmniWMShellCore",
                 .product(name: "TOML", package: "swift-toml")
             ],
             path: "Sources/OmniWM",
+            exclude: scriptARCDirectory == nil ? [
+                "ScriptARCWorkload.swift", "ScriptARCWorkerLifetime.swift", "ScriptARCFocusWorkload.swift",
+                "ScriptARCTopologyWorkload.swift", "ScriptARCWindowEvents.swift", "ScriptARCTimerWorkload.swift",
+                "ScriptARCWindowTransactions.swift", "ScriptARCEventOwnership.swift", "ScriptARCSnapshotWorkload.swift",
+                "ScriptARCWorkspaceKeys.swift", "ScriptARCDwindleWorkload.swift", "ScriptARCGatherWorkload.swift",
+                "ScriptARCNamedModeWorkload.swift", "ScriptARCStoreWorkload.swift", "ScriptARCMarkWorkload.swift",
+                "ScriptARCDetailsPlatform.swift", "ScriptARCWorkspaceActionWorkload.swift",
+                "ScriptARCWorkspaceScrollWorkload.swift", "ScriptARCOrdinaryNiriReconcile.swift",
+                "ScriptARCRuleApplyWorkload.swift", "ScriptARCShellControlWorkload.swift",
+                "ScriptARCLayoutChangedWorkload.swift", "ScriptARCHeldKeyWorkload.swift",
+                "ScriptARCOneShotModeWorkload.swift", "ScriptARCWidgetFlexWorkload.swift",
+                "ScriptARCAppEvents.swift", "ScriptARCWindowGeometry.swift", "ScriptARCShortcutYield.swift",
+                "ScriptARCCalibration.swift", "ScriptARCLaunchCapture.swift", "ScriptARCBatchWorkload.swift",
+                "ScriptARCPlacementAdmission.swift", "ScriptARCGesturePreviews.swift"
+            ] : [],
             resources: [
                 .process("Resources"),
-                .copy("Core/IssueReporter/Prompts")
+                .copy("ShellDefault"),
+                .copy("ShellApps")
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .treatAllWarnings(as: .error),
                 .interoperabilityMode(.C),
-                .unsafeFlags(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "FoundationModels"])
+                .unsafeFlags([
+                    "-Xfrontend", "-disable-round-trip-debug-types"
+                ])
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -89,8 +203,7 @@ let package = Package(
                 .linkedLibrary("z"),
                 .linkedLibrary("c++"),
                 .unsafeFlags(["-L\(ghosttyMacOSLibraryDirectory)"]),
-                .unsafeFlags(["-F/System/Library/PrivateFrameworks", "-framework", "SkyLight"]),
-                .unsafeFlags(["-weak_framework", "FoundationModels"])
+                .unsafeFlags(["-F/System/Library/PrivateFrameworks", "-framework", "SkyLight"])
             ]
         ),
         .executableTarget(
@@ -104,14 +217,16 @@ let package = Package(
         ),
         .executableTarget(
             name: "OmniWMCtl",
-            dependencies: ["OmniWMIPC"],
+            dependencies: ["OmniWMAutomation", "OmniWMIPC"],
             path: "Sources/OmniWMCtl",
-            resources: [
-                .embedInCode("Completions/completion.zsh"),
-                .embedInCode("Completions/completion.bash"),
-                .embedInCode("Completions/completion.fish"),
-                .embedInCode("Completions/completion.nu")
-            ],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+                .treatAllWarnings(as: .error)
+            ]
+        ),
+        .executableTarget(
+            name: "LauncherCaptureFixture",
+            path: "Tests/LauncherCaptureFixture",
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .treatAllWarnings(as: .error)
@@ -119,7 +234,12 @@ let package = Package(
         ),
         .testTarget(
             name: "OmniWMTests",
-            dependencies: ["OmniWM", "OmniWMCtl", "OmniWMLayerCorners"],
+            dependencies: [
+                "OmniWM", "OmniWMAudioTap", "OmniWMAutomation", "OmniWMCtl", "OmniWMLayerCorners",
+                "OmniWMMaterialColor",
+                "OmniWMScriptHost",
+                "OmniWMShellCore", "LauncherCaptureFixture"
+            ],
             path: "Tests/OmniWMTests",
             resources: [
                 .copy("Fixtures")
@@ -127,7 +247,23 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .treatAllWarnings(as: .error)
-            ]
+            ] + (liveChecks ? [.define("OMNIWM_LIVE_CHECKS")] : [])
         )
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )
+
+if let auditDirectory = scriptARCDirectory {
+    let counters = "ScriptARCCounters"
+    package.targets.append(.target(name: counters, path: "Scripts/script-arc-audit/Counters"))
+    package.targets.append(.executableTarget(
+        name: "ScriptARCRunner", dependencies: ["OmniWM"], path: "Scripts/script-arc-audit/Runner"
+    ))
+    package.products.append(.executable(name: "script-arc-audit", targets: ["ScriptARCRunner"]))
+    let host = package.targets.first { $0.name == "OmniWMScriptHost" }!
+    host.cxxSettings = (host.cxxSettings ?? []) + [.define("lua_resume", to: "script_arc_lua_resume")]
+    let app = package.targets.first { $0.name == "OmniWM" }!
+    app.dependencies.append(.byName(name: counters))
+    app.swiftSettings = (app.swiftSettings ?? []) + [.define("OMNIWM_SCRIPT_ARC_AUDIT")]
+    app.linkerSettings = (app.linkerSettings ?? []) + [.unsafeFlags(["-L" + auditDirectory, "-lScriptARC"])]
+}

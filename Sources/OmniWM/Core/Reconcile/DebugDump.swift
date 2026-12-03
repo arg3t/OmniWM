@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -22,6 +22,17 @@ enum ReconcileDebugDump {
         }
 
         return lines.joined(separator: "\n")
+    }
+
+    static func invariantCheck(
+        _ snapshot: ReconcileSnapshot,
+        validatesEveryScope: Bool,
+        requested: Bool
+    ) -> String {
+        let violations = InvariantChecks.validate(snapshot: snapshot)
+        let setting = "scope-validation=\(validatesEveryScope ? "on" : "off") requested=\(requested ? "on" : "off")"
+        let lines = violations.isEmpty ? ["clean"] : violations.map { "\($0.code) \($0.message)" }
+        return ([setting] + lines).joined(separator: "\n")
     }
 
     static func trace(_ records: [ReconcileTraceRecord], limit: Int? = nil) -> String {

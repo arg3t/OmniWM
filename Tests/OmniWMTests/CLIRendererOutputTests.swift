@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+@testable import OmniWM
 @testable import OmniWMCtl
 import OmniWMIPC
 import XCTest
@@ -49,6 +50,38 @@ final class CLIRendererOutputTests: XCTestCase {
         XCTAssertFalse(body.contains("\t"))
         XCTAssertFalse(body.contains("\r"))
         XCTAssertTrue(lines[2].contains("Progress bar  second"))
+    }
+
+    func testShellWidgetsRenderAsATableAndRoundTrip() throws {
+        let result = IPCResult(shellWidgets: IPCShellWidgetsQueryResult(profile: "default", widgets: [
+            IPCShellWidget(
+                name: "clock",
+                source: "/s/default/widgets/clock/init.luau",
+                state: "loaded",
+                error: nil,
+                placements: ["trailing", "drawer controls"]
+            ),
+            IPCShellWidget(
+                name: "broken",
+                source: "/s/widgets/broken/init.luau",
+                state: "failed",
+                error: "init.luau:1: oops",
+                placements: []
+            )
+        ], problems: ["shell.luau: unknown key trailling"]))
+        let output = try CLIRenderer.responseOutput(.success(id: "1", kind: .query, result: result), format: .tsv)
+        let lines = try XCTUnwrap(String(data: output.data, encoding: .utf8)).trimmingCharacters(in: .newlines)
+            .components(separatedBy: "\n")
+        XCTAssertEqual(lines, [
+            "WIDGET\tSTATE\tPLACEMENTS\tSOURCE\tERROR",
+            "clock\tloaded\ttrailing, drawer controls\t/s/default/widgets/clock/init.luau\t-",
+            "broken\tfailed\t-\t/s/widgets/broken/init.luau\tinit.luau:1: oops"
+        ])
+        XCTAssertEqual(try JSONDecoder().decode(IPCResult.self, from: JSONEncoder().encode(result)), result)
+
+        let table = try CLIRenderer.responseOutput(.success(id: "1", kind: .query, result: result), format: .table)
+        let text = try XCTUnwrap(String(data: table.data, encoding: .utf8)).trimmingCharacters(in: .newlines)
+        XCTAssertTrue(text.hasSuffix("\n\nProblems:\n  shell.luau: unknown key trailling"))
     }
 
     func testPlainTitleIsUnchanged() throws {
@@ -168,6 +201,56 @@ final class CLIRendererOutputTests: XCTestCase {
         XCTAssertFalse(omittedText.contains("WINDOW ID"))
     }
 
+    func testNiriColumnColumnsAreAppendedOnlyWhenPresent() throws {
+        let windows = IPCResponse.success(
+            id: "1",
+            kind: .query,
+            result: IPCResult(windows: IPCWindowsQueryResult(windows: [
+                IPCWindowQuerySnapshot(id: "ow_a", columnIndex: 2),
+                IPCWindowQuerySnapshot(id: "ow_b")
+            ]))
+        )
+        let windowLines = try String(decoding: CLIRenderer.responseOutput(windows, format: .tsv).data, as: UTF8.self)
+            .split(separator: "\n")
+        let windowHeaders = try XCTUnwrap(windowLines.first).split(separator: "\t", omittingEmptySubsequences: false)
+        let windowColumn = try XCTUnwrap(windowHeaders.firstIndex(of: "COLUMN"))
+        XCTAssertEqual(windowLines[1].split(separator: "\t", omittingEmptySubsequences: false)[windowColumn], "2")
+        XCTAssertEqual(windowLines[2].split(separator: "\t", omittingEmptySubsequences: false)[windowColumn], "-")
+
+        let workspaces = IPCResponse.success(
+            id: "2",
+            kind: .query,
+            result: IPCResult(workspaces: IPCWorkspacesQueryResult(workspaces: [
+                IPCWorkspaceQuerySnapshot(id: "niri", columns: [
+                    IPCWorkspaceColumn(index: 1, viewport: .before),
+                    IPCWorkspaceColumn(index: 2, viewport: .intersecting),
+                    IPCWorkspaceColumn(index: 3, viewport: .before)
+                ]),
+                IPCWorkspaceQuerySnapshot(id: "dwindle")
+            ]))
+        )
+        let workspaceLines = try String(
+            decoding: CLIRenderer.responseOutput(workspaces, format: .tsv).data,
+            as: UTF8.self
+        ).split(separator: "\n")
+        let workspaceHeaders = try XCTUnwrap(workspaceLines.first)
+            .split(separator: "\t", omittingEmptySubsequences: false)
+        let workspaceColumn = try XCTUnwrap(workspaceHeaders.firstIndex(of: "COLUMNS"))
+        XCTAssertEqual(
+            workspaceLines[1].split(separator: "\t", omittingEmptySubsequences: false)[workspaceColumn],
+            "before=2, intersecting=1, after=0"
+        )
+        XCTAssertEqual(workspaceLines[2].split(separator: "\t", omittingEmptySubsequences: false)[workspaceColumn], "-")
+
+        let omitted = IPCResponse.success(
+            id: "3",
+            kind: .query,
+            result: IPCResult(workspaces: IPCWorkspacesQueryResult(workspaces: [IPCWorkspaceQuerySnapshot(id: "niri")]))
+        )
+        XCTAssertFalse(try String(decoding: CLIRenderer.responseOutput(omitted, format: .tsv).data, as: UTF8.self)
+            .contains("COLUMNS"))
+    }
+
     func testDisplayFullscreenGapsColumnUsesTrueFalseAndIsOmittedWhenUnrequested() throws {
         let response = IPCResponse.success(
             id: "1",
@@ -226,5 +309,71 @@ final class CLIRendererOutputTests: XCTestCase {
         }
 
         XCTAssertEqual(Set(markerColumns).count, 1)
+    }
+
+    func testRulesReportShortcutPassThroughOnlyWhenSpecified() throws {
+        let chords = ["Option+H", "Option+L"]
+        let rules = [
+            AppRule(bundleId: "com.example.terminal", passThrough: try AppRuleShortcutPassThrough(chords)),
+            AppRule(bundleId: "com.example.regular", layout: .float),
+            AppRule(bundleId: "com.example.empty", layout: .float, passThrough: try AppRuleShortcutPassThrough([]))
+        ]
+        let snapshots = rules.enumerated().map { index, rule in
+            IPCRuleProjection.snapshot(from: rule, position: index + 1, invalidRegexMessagesByRuleId: [:])
+        }
+        let response = IPCResponse.success(
+            id: "rules",
+            kind: .query,
+            result: IPCResult(rules: IPCRulesQueryResult(rules: snapshots))
+        )
+        let decoded = try IPCWire.decodeResponse(from: IPCWire.encodeResponseLine(response))
+        XCTAssertEqual(decoded, response)
+
+        for format in [CLIOutputFormat.json, .ndjson] {
+            let output = try CLIRenderer.responseOutput(decoded, format: format)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: output.data) as? [String: Any])
+            let result = try XCTUnwrap(object["result"] as? [String: Any])
+            let payload = try XCTUnwrap(result["payload"] as? [String: Any])
+            let rows = try XCTUnwrap(payload["rules"] as? [[String: Any]])
+            XCTAssertEqual(rows.count, rules.count)
+            XCTAssertEqual(rows[0]["passThrough"] as? [String], chords)
+            XCTAssertNil(rows[1]["passThrough"])
+            XCTAssertEqual(rows[2]["passThrough"] as? [String], [])
+        }
+    }
+
+    func testRulesShowScratchpadColumnAfterWorkspace() throws {
+        let rules = IPCRulesQueryResult(rules: [
+            IPCRuleSnapshot(
+                id: "r1",
+                position: 1,
+                bundleId: "com.example.A",
+                layout: .auto,
+                scratchpad: 2,
+                specificity: 1,
+                isValid: true
+            ),
+            IPCRuleSnapshot(
+                id: "r2",
+                position: 2,
+                bundleId: "com.example.B",
+                layout: .float,
+                assignToWorkspace: "3",
+                specificity: 1,
+                isValid: true
+            )
+        ])
+        let response = IPCResponse.success(id: "1", kind: .query, result: IPCResult(rules: rules))
+        let text = try String(decoding: CLIRenderer.responseOutput(response, format: .tsv).data, as: UTF8.self)
+        let lines = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n").map {
+            $0.components(separatedBy: "\t")
+        }
+
+        XCTAssertEqual(lines.count, 3)
+        let workspace = try XCTUnwrap(lines[0].firstIndex(of: "WORKSPACE"))
+        XCTAssertEqual(lines[0][workspace + 1], "SCRATCHPAD")
+        XCTAssertEqual(lines[1][workspace + 1], "2")
+        XCTAssertEqual(lines[2][workspace], "3")
+        XCTAssertEqual(lines[2][workspace + 1], "-")
     }
 }

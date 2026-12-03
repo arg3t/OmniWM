@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import ApplicationServices
 import Foundation
@@ -204,6 +204,30 @@ final class MacOSHiddenAppTests: XCTestCase {
         XCTAssertGreaterThan(frameReadCount, frameReadsBeforeUnhide)
     }
 
+    func testUnhidingAnAppWithAFloatingWindowRescansItSoItsKindIsReadAgain() throws {
+        let controller = makeController()
+        let workspaceId = try XCTUnwrap(controller.workspaceManager.workspaceId(for: "1", createIfMissing: true))
+        let floating = addWindow(pid: 880_021, windowId: 880_121, to: workspaceId, controller: controller)
+        let tiled = addWindow(pid: 880_022, windowId: 880_122, to: workspaceId, controller: controller)
+        XCTAssertTrue(controller.workspaceManager.setWindowMode(.floating, for: floating))
+        func rescans() -> [RescanScope] {
+            let layoutState = controller.layoutRefreshController.layoutState
+            return [layoutState.activeRefresh, layoutState.pendingRefresh].compactMap { refresh in
+                refresh.flatMap { $0.kind == .fullRescan ? $0.rescanScope : nil }
+            }
+        }
+        func hideAndUnhide(_ token: WindowToken) {
+            controller.workspaceManager.setAppHidden(true, pid: token.pid, source: .service)
+            controller.axEventHandler.handleAppUnhidden(pid: token.pid, source: .service)
+        }
+
+        hideAndUnhide(tiled)
+        XCTAssertEqual(rescans(), [])
+
+        hideAndUnhide(floating)
+        XCTAssertEqual(rescans(), [.targeted(appPIDs: [floating.pid], nativeSpaceIds: [])])
+    }
+
     func testNativeFullscreenReasonSurvivesAppHideAndUnhide() throws {
         let controller = makeController()
         let workspaceId = try XCTUnwrap(controller.workspaceManager.workspaceId(for: "1", createIfMissing: true))
@@ -354,7 +378,7 @@ final class MacOSHiddenAppTests: XCTestCase {
             )
         )
 
-        XCTAssertTrue(controller.workspaceManager.nativeFocusOwner.isExternal)
+        XCTAssertEqual(controller.workspaceManager.nativeFocusOwner, .none)
         XCTAssertNil(controller.workspaceManager.renderableFocusToken)
     }
 
@@ -391,7 +415,7 @@ final class MacOSHiddenAppTests: XCTestCase {
             )
         )
 
-        XCTAssertTrue(controller.workspaceManager.nativeFocusOwner.isExternal)
+        XCTAssertEqual(controller.workspaceManager.nativeFocusOwner, .none)
         XCTAssertNil(controller.workspaceManager.renderableFocusToken)
     }
 
@@ -475,11 +499,12 @@ final class MacOSHiddenAppTests: XCTestCase {
         let token = addWindow(pid: 880_023, windowId: 880_123, to: workspaceId, controller: controller)
         let entry = try XCTUnwrap(controller.workspaceManager.entry(for: token))
         let monitor = try XCTUnwrap(controller.workspaceManager.monitor(for: workspaceId))
+        let reference = try XCTUnwrap(entry.axRef)
         controller.layoutRefreshController.layoutState.closingAnimationsByDisplay[monitor.displayId] = [
             token.windowId: LayoutRefreshState.ClosingAnimation(
                 pid: token.pid,
                 windowId: token.windowId,
-                axRef: entry.axRef,
+                axRef: reference,
                 fromFrame: CGRect(x: 0, y: 0, width: 400, height: 300),
                 displacement: CGPoint(x: 0, y: -12),
                 animation: SpringAnimation(
@@ -522,12 +547,13 @@ final class MacOSHiddenAppTests: XCTestCase {
                 monitor: controller.workspaceManager.monitor(for: workspaceId) ?? Monitor.fallback()
             )
         )
+        let reference = try XCTUnwrap(entry.axRef)
         controller.layoutRefreshController.completePendingRevealTransaction(
             with: AXFrameApplyResult(
                 requestId: 1,
                 pid: token.pid,
                 windowId: token.windowId,
-                expectedWindow: entry.axRef,
+                expectedWindow: reference,
                 targetFrame: targetFrame,
                 currentFrameHint: nil,
                 writeResult: AXFrameWriteResult(
@@ -690,6 +716,10 @@ final class MacOSHiddenAppTests: XCTestCase {
 
         XCTAssertEqual(windows.first { $0.pid == orderedOutToken.pid }?.isVisible, false)
         XCTAssertEqual(windows.first { $0.pid == orderedInToken.pid }?.isVisible, true)
+        let visibleWindows = router.windowsResult(
+            IPCQueryRequest(name: .windows, selectors: IPCQuerySelectors(visible: true))
+        ).windows
+        XCTAssertEqual(visibleWindows.compactMap(\.pid), [orderedInToken.pid])
     }
 
     func testIPCWindowVisibilityTreatsUnknownOrderedInStateAsVisible() throws {
@@ -705,34 +735,6 @@ final class MacOSHiddenAppTests: XCTestCase {
         let windows = router.windowsResult(IPCQueryRequest(name: .windows)).windows
 
         XCTAssertEqual(windows.first { $0.pid == token.pid }?.isVisible, true)
-    }
-
-    func testIPCWindowVisibilitySelectorExcludesOrderedOutWindows() throws {
-        let controller = makeController()
-        let workspaceId = try XCTUnwrap(
-            controller.workspaceManager.workspaceId(for: "1", createIfMissing: true)
-        )
-        _ = controller.workspaceManager.focusWorkspace(named: "1")
-        let orderedOutToken = addWindow(
-            pid: 880_044,
-            windowId: 880_144,
-            to: workspaceId,
-            controller: controller
-        )
-        let orderedInToken = addWindow(
-            pid: 880_045,
-            windowId: 880_145,
-            to: workspaceId,
-            controller: controller
-        )
-        let router = IPCQueryRouter(controller: controller, appVersion: nil, sessionToken: "ordered-in-tests")
-        router.windowOrderedInProvider = { $0 != UInt32(orderedOutToken.windowId) }
-
-        let visibleWindows = router.windowsResult(
-            IPCQueryRequest(name: .windows, selectors: IPCQuerySelectors(visible: true))
-        ).windows
-
-        XCTAssertEqual(visibleWindows.compactMap(\.pid), [orderedInToken.pid])
     }
 
     private func makeController(

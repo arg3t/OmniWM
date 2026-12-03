@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import Carbon
 import Observation
-import SwiftUI
 
 @MainActor
 final class CommandPaletteFocusSession {
@@ -14,6 +13,7 @@ final class CommandPaletteFocusSession {
     private(set) var restoreFocusTarget: CommandPaletteFocusTarget?
     private(set) var menuFocusTarget: CommandPaletteFocusTarget?
     private(set) var summonAnchor: CommandPaletteSummonAnchor?
+    private(set) var workspaceId: WorkspaceDescriptor.ID?
     private var cachedMenuTargetApp: CommandPaletteAppSnapshot?
 
     init(environment: CommandPaletteEnvironment) {
@@ -24,6 +24,7 @@ final class CommandPaletteFocusSession {
         self.wmController = wmController
         restoreFocusTarget = captureFrontmostFocusTarget()
         menuFocusTarget = resolveMenuFocusTarget()
+        workspaceId = wmController.activeWorkspace()?.id
         summonAnchor = Self.resolveSummonAnchor(for: wmController)
     }
 
@@ -31,6 +32,7 @@ final class CommandPaletteFocusSession {
         restoreFocusTarget = nil
         menuFocusTarget = nil
         summonAnchor = nil
+        workspaceId = nil
         wmController = nil
     }
 
@@ -166,7 +168,8 @@ final class CommandPaletteFocusSession {
             return false
         }
 
-        if let focusedWindow = target.focusedWindow,
+        WindowFocusDispatcher.shared.drain()
+        if target.focusedWindow != nil,
            let windowId = target.focusedWindowID
         {
             if let wmController {
@@ -177,8 +180,7 @@ final class CommandPaletteFocusSession {
 
             focusWindow(
                 pid: target.app.processIdentifier,
-                windowId: UInt32(windowId),
-                windowRef: focusedWindow
+                windowId: UInt32(windowId)
             )
         }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -45,63 +45,43 @@ final class ScopedMissingDetectionTests: XCTestCase {
         )
     }
 
-    func testSeenIneligibleTokenClearsItsMissCount() throws {
-        let (controller, workspaceId) = try makeFixture()
-        let observedToken = WindowToken(pid: 468_112, windowId: 468_113)
-        let scopedToken = WindowToken(pid: 468_114, windowId: 468_115)
-        track([observedToken, scopedToken], in: workspaceId, controller: controller)
+    func testSeenTokenClearsItsMissCountAcrossEligibility() throws {
+        for observedTokenIsEligible in [true, false] {
+            let (controller, workspaceId) = try makeFixture()
+            let observedToken = WindowToken(pid: 468_112, windowId: 468_113)
+            let scopedToken = WindowToken(pid: 468_114, windowId: 468_115)
+            track([observedToken, scopedToken], in: workspaceId, controller: controller)
 
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [observedToken],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [observedToken, scopedToken],
-                eligibleKeys: [scopedToken],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [observedToken],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertEqual(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [observedToken],
-                requiredConsecutiveMisses: 2
-            ).map(\.token),
-            [observedToken]
-        )
-    }
-
-    func testTwoEligibleMissesConfirmRemoval() throws {
-        let (controller, workspaceId) = try makeFixture()
-        let token = WindowToken(pid: 468_104, windowId: 468_105)
-        track([token], in: workspaceId, controller: controller)
-
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertEqual(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).map(\.token),
-            [token]
-        )
+            XCTAssertTrue(
+                controller.layoutRefreshController.confirmedMissingEntries(
+                    keys: [],
+                    eligibleKeys: [observedToken],
+                    requiredConsecutiveMisses: 2
+                ).isEmpty
+            )
+            XCTAssertTrue(
+                controller.layoutRefreshController.confirmedMissingEntries(
+                    keys: [observedToken, scopedToken],
+                    eligibleKeys: observedTokenIsEligible ? [observedToken] : [scopedToken],
+                    requiredConsecutiveMisses: 2
+                ).isEmpty
+            )
+            XCTAssertTrue(
+                controller.layoutRefreshController.confirmedMissingEntries(
+                    keys: [],
+                    eligibleKeys: [observedToken],
+                    requiredConsecutiveMisses: 2
+                ).isEmpty
+            )
+            XCTAssertEqual(
+                controller.layoutRefreshController.confirmedMissingEntries(
+                    keys: [],
+                    eligibleKeys: [observedToken],
+                    requiredConsecutiveMisses: 2
+                ).map(\.token),
+                [observedToken]
+            )
+        }
     }
 
     func testTargetedRescanPreservesOnlyHiddenWindowsWithMatchingWindowServerOwner() throws {
@@ -174,6 +154,111 @@ final class ScopedMissingDetectionTests: XCTestCase {
                 requiredConsecutiveMisses: 2
             )
             XCTAssertEqual(Set(missing.map(\.token)), pass == 0 ? [] : retiredKeys)
+        }
+    }
+
+    func testTargetedRescanRetiresHiddenWindowThatTheAppOrderedOut() throws {
+        let (controller, workspaceId) = try makeFixture()
+        let parkedToken = WindowToken(pid: 468_150, windowId: 468_151)
+        let orderedOutToken = WindowToken(pid: 468_152, windowId: 468_153)
+        let tokens = [parkedToken, orderedOutToken]
+        track(tokens, in: workspaceId, controller: controller)
+        for token in tokens {
+            controller.workspaceManager.setHiddenState(
+                HiddenState(
+                    proportionalPosition: .zero,
+                    referenceMonitorId: nil,
+                    reason: .workspaceInactive
+                ),
+                for: token
+            )
+        }
+        XCTAssertTrue(controller.workspaceManager.setWindowNativeWithdrawn(true, token: orderedOutToken))
+        let windowServerInfoByWindowId = Dictionary(
+            uniqueKeysWithValues: tokens.map { token in
+                (
+                    token.windowId,
+                    WindowServerInfo(id: UInt32(token.windowId), pid: token.pid, level: 0, frame: .zero)
+                )
+            }
+        )
+
+        for pass in 0 ..< 2 {
+            var seenKeys: Set<WindowToken> = []
+            controller.layoutRefreshController.preserveHiddenWindowsDuringTargetedFullRescan(
+                controller.workspaceManager.allEntries(),
+                eligibleKeys: Set(tokens),
+                windowServerInfoByWindowId: windowServerInfoByWindowId,
+                seenKeys: &seenKeys
+            )
+
+            XCTAssertEqual(seenKeys, [parkedToken])
+            let missing = controller.layoutRefreshController.confirmedMissingEntries(
+                keys: seenKeys,
+                eligibleKeys: Set(tokens),
+                requiredConsecutiveMisses: 2
+            )
+            XCTAssertEqual(missing.map(\.token), pass == 0 ? [] : [orderedOutToken])
+        }
+    }
+
+    func testRepeatedEmptyInventoryConfirmsOnlyWindowsItCanRetire() async throws {
+        let cases: [(authority: ManagedWindowLifetimeAuthority, hiddenAndWithdrawn: Bool)] = [
+            (.directLifecycle, true), (.directLifecycle, false), (.axTopLevelInventory, true)
+        ]
+        for (authority, hiddenAndWithdrawn) in cases {
+            let (controller, workspaceId) = try makeFixture()
+            let refresh = controller.layoutRefreshController
+            defer {
+                refresh.fullRescanEnumerationSnapshotForTests = nil
+                refresh.resetState()
+                controller.axManager.cleanup()
+            }
+            let token = WindowToken(pid: 468_154, windowId: 468_155)
+            _ = controller.workspaceManager.addWindow(
+                WindowAdmissionTestSupport.axRef(for: token),
+                pid: token.pid,
+                windowId: token.windowId,
+                to: workspaceId,
+                lifetimeAuthority: authority
+            )
+            if hiddenAndWithdrawn {
+                controller.workspaceManager.setHiddenState(
+                    HiddenState(proportionalPosition: .zero, referenceMonitorId: nil, reason: .workspaceInactive),
+                    for: token
+                )
+                XCTAssertTrue(controller.workspaceManager.setWindowNativeWithdrawn(true, token: token))
+            }
+            refresh.fullRescanEnumerationSnapshotForTests = .init(
+                windows: [],
+                successfullyEnumeratedPIDs: [token.pid],
+                failedPIDs: [],
+                authoritativeTargetPIDs: [token.pid],
+                exactWindowIds: nil,
+                identityAliasesByWindowId: [:],
+                windowServerInfoByWindowId: [
+                    token.windowId: WindowServerInfo(
+                        id: UInt32(token.windowId), pid: token.pid, level: 0, frame: .zero
+                    )
+                ]
+            )
+
+            var confirmations = 0
+            refresh.requestFullRescan(
+                reason: .staleFullRescan,
+                scope: .targeted(appPIDs: [token.pid], nativeSpaceIds: [])
+            )
+            for _ in 0 ..< 4 {
+                await WindowAdmissionTestSupport.drainLayoutRefreshes(controller)
+                guard let confirmation = refresh.layoutState.missingConfirmationTask else { break }
+                confirmations += 1
+                await confirmation.value
+            }
+
+            let retires = authority == .axTopLevelInventory
+            let label = "\(authority) hiddenAndWithdrawn: \(hiddenAndWithdrawn)"
+            XCTAssertEqual(confirmations, retires ? 1 : 0, label)
+            XCTAssertEqual(controller.workspaceManager.entry(for: token) == nil, retires, label)
         }
     }
 
@@ -314,42 +399,6 @@ final class ScopedMissingDetectionTests: XCTestCase {
         XCTAssertFalse(
             controller.layoutRefreshController
                 .consumeNativeFullscreenRestoredFrameApply(for: oldToken)
-        )
-    }
-
-    func testSeenEligibleTokenClearsItsMissCount() throws {
-        let (controller, workspaceId) = try makeFixture()
-        let token = WindowToken(pid: 468_110, windowId: 468_111)
-        track([token], in: workspaceId, controller: controller)
-
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [token],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertTrue(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).isEmpty
-        )
-        XCTAssertEqual(
-            controller.layoutRefreshController.confirmedMissingEntries(
-                keys: [],
-                eligibleKeys: [token],
-                requiredConsecutiveMisses: 2
-            ).map(\.token),
-            [token]
         )
     }
 

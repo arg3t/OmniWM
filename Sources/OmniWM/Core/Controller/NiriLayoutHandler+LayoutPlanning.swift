@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -64,12 +64,12 @@ extension NiriLayoutHandler {
         let removalSeed = options.removalSeed
         let isActiveWorkspace = options.isActiveWorkspace
 
-        let shouldResolveConstraints = viewportState == nil
+        let isRelayoutSnapshot = viewportState == nil
         let orientation = controller.settings.monitors.effectiveOrientation(for: monitor)
         guard let refreshInput = controller.layoutRefreshController.buildRefreshInput(
             workspaceId: wsId,
             monitor: monitor,
-            resolveConstraints: shouldResolveConstraints,
+            resolveConstraints: isRelayoutSnapshot,
             orientation: orientation,
             isActiveWorkspace: isActiveWorkspace
         ) else {
@@ -77,22 +77,39 @@ extension NiriLayoutHandler {
         }
 
         let effectiveViewportState = viewportState ?? controller.workspaceManager.niriViewportState(for: wsId)
+        let gap = controller.innerGap(for: monitor, scale: refreshInput.monitor.scale)
+        let pictures = edgePictureState(for: refreshInput)
 
         return NiriWorkspaceSnapshot(
-            workspaceId: wsId,
-            monitor: refreshInput.monitor,
+            workspaceId: wsId, monitor: refreshInput.monitor,
             windows: refreshInput.windows,
             excludedTokens: refreshInput.excludedTokens,
             plannedSeq: refreshInput.plannedSeq,
             viewportState: effectiveViewportState,
-            preferredFocusToken: controller.workspaceManager.preferredFocusToken(in: wsId),
+            preferredFocusToken: picturePreferredFocus(
+                in: wsId, state: effectiveViewportState, pictures: pictures, isRelayout: isRelayoutSnapshot
+            ),
             hasCompletedInitialRefresh: controller.layoutRefreshController.layoutState.hasCompletedInitialRefresh,
             useScrollAnimationPath: useScrollAnimationPath,
             removalSeed: removalSeed,
-            gap: controller.innerGap(for: monitor, scale: refreshInput.monitor.scale),
+            gap: gap,
+            niriWorkingFrame: controller.niriWorkingFrame(
+                refreshInput.monitor.workingFrame, roomGapLimits: refreshInput.monitor.roomGapLimits, gap: gap
+            ),
+            fullscreenLayoutFrame: controller.niriFullscreenLayoutFrame(
+                refreshInput.monitor.fullscreenLayoutFrame,
+                workingFrame: refreshInput.monitor.workingFrame,
+                roomGapLimits: refreshInput.monitor.roomGapLimits,
+                monitor: monitor,
+                gap: gap
+            ),
             displayRefreshRate: controller.layoutRefreshController.layoutState
                 .refreshRateByDisplay[monitor.displayId] ?? 60.0,
-            isActiveWorkspace: refreshInput.isActiveWorkspace
+            isActiveWorkspace: refreshInput.isActiveWorkspace,
+            quietArrivalTokens: isRelayoutSnapshot
+                ? controller.workspaceManager.quietArrivalTokens.intersection(refreshInput.windows.map(\.token))
+                : [],
+            edgePictures: pictures
         )
     }
 
@@ -101,42 +118,43 @@ extension NiriLayoutHandler {
         engine: NiriLayoutEngine,
         monitor: Monitor,
         animationTime: TimeInterval?,
-        settlesAnimation: Bool
+        settlesAnimation: Bool,
+        edgeTuck: NiriEdgeTuck? = nil,
+        isInteractiveMove: Bool = false
     ) -> WorkspaceLayoutPlan {
         let sampledAnimationTime = settlesAnimation ? nil : animationTime
-        let isSettled = settlesAnimation || (animationTime == nil && controller.map {
-            !hasPendingNiriAnimationWork(
-                state: snapshot.viewportState,
-                driver: $0.workspaceManager.animationDriver,
-                engine: engine,
-                workspaceId: snapshot.workspaceId
-            )
-        } == true)
+        let isSettled = settlesAnimation || (animationTime == nil && onDemandIsIdle(snapshot, engine: engine))
         let (frames, hiddenHandles) = calculateOnDemandFrames(
             snapshot: snapshot, engine: engine, monitor: monitor,
-            sampledAnimationTime: sampledAnimationTime, isSettled: isSettled
+            sampledAnimationTime: sampledAnimationTime, isSettled: isSettled,
+            edgeTuck: edgeTuck ?? onDemandTuck(snapshot: snapshot, engine: engine, time: sampledAnimationTime),
+            recordsPresentationGeometry: true
         )
 
         var diff = layoutDiff(
-            windows: snapshot.windows,
-            frames: frames,
-            hiddenHandles: hiddenHandles,
+            windows: snapshot.windows, frames: frames, hiddenHandles: hiddenHandles,
             context: NiriLayoutDiffContext(
                 engine: engine,
                 workspaceId: snapshot.workspaceId,
                 canRestoreHiddenWorkspaceWindows: snapshot.isActiveWorkspace,
-                reassertHidden: animationTime == nil || settlesAnimation,
+                reassertHidden: (animationTime == nil || settlesAnimation) && !isInteractiveMove,
                 excludedTokens: snapshot.excludedTokens,
-                pendingParkWindowIds: controller?.axManager.pendingParkWindowIdsAwaitingSkyLightMove ?? [],
+                pendingParkWindowIds: controller?.axManager.pendingParks(includingMoved: animationTime == nil) ?? [],
                 settledContext: isSettled ? (snapshot.monitor, snapshot.viewportState) : nil
             )
         )
-        enforceOnDemandFrameSizes(&diff, animated: sampledAnimationTime != nil)
+        diff.edgeHiddenFrames = edgeHiddenFrames(engine: engine, snapshot: snapshot)
+        if shouldPreparePictures(snapshot: snapshot, animationTime: sampledAnimationTime) {
+            diff.picturePreparation = picturePreparation(
+                engine: engine, snapshot: snapshot, state: snapshot.viewportState,
+                isSettled: isSettled, time: sampledAnimationTime ?? CACurrentMediaTime()
+            )
+        }
+        let isInteractiveResize = animationTime == nil && engine.interactiveResize?.workspaceId == snapshot.workspaceId
+        enforceOnDemandFrameSizes(&diff, animated: sampledAnimationTime != nil || isInteractiveResize)
         if animationTime != nil {
             diff.tabRailGeometryCommands = niriTabRailGeometryCommands(
-                engine: engine,
-                workspaceId: snapshot.workspaceId,
-                monitor: snapshot.monitor
+                engine: engine, workspaceId: snapshot.workspaceId, monitor: snapshot.monitor
             )
         }
 
@@ -144,12 +162,12 @@ extension NiriLayoutHandler {
             workspaceId: snapshot.workspaceId,
             monitor: snapshot.monitor,
             sessionPatch: WorkspaceSessionPatch(
-                workspaceId: snapshot.workspaceId,
-                viewportState: nil,
-                plannedSeq: snapshot.plannedSeq
+                workspaceId: snapshot.workspaceId, viewportState: nil, plannedSeq: snapshot.plannedSeq
             ),
             diff: diff,
             isAnimationTick: sampledAnimationTime != nil,
+            isInteractiveResize: isInteractiveResize,
+            isInteractiveMove: isInteractiveMove,
             isActiveWorkspace: snapshot.isActiveWorkspace
         )
     }
@@ -164,6 +182,8 @@ extension NiriLayoutHandler {
         let pass = makeLayoutPass(snapshot: snapshot, engine: engine, monitor: monitor, motion: motion)
         let currentSelection = state.selectedNodeId
         pass.engine.setProjectionExclusions(snapshot.excludedTokens, in: pass.wsId)
+        let previousExclusions = laidOutExclusions.updateValue(snapshot.excludedTokens, forKey: pass.wsId)
+        slideAroundExclusionChanges(from: previousExclusions, pass: pass, state: &state, snapshot: snapshot)
 
         let removal = processWindowRemovals(
             pass: pass,
@@ -174,13 +194,13 @@ extension NiriLayoutHandler {
 
         let viewOriginBeforeInsertion = currentViewOrigin(pass: pass, state: state)
 
-        restoreInitialNiriPlacementsIfNeeded(pass: pass)
+        restoreInitialNiriPlacementsIfNeeded(pass: pass, ignoring: snapshot.quietArrivalTokens)
 
         let insertion = syncAndInsert(
             pass: pass,
             state: &state,
             removal: removal,
-            preferredFocusToken: snapshot.preferredFocusToken,
+            snapshot: snapshot,
             viewOriginBeforeInsertion: viewOriginBeforeInsertion
         )
 
@@ -199,27 +219,41 @@ extension NiriLayoutHandler {
             snapshot: snapshot
         )
 
+        let projection = prepareRelayoutProjection(pass: pass, state: &state)
+
         var plan = computeLayoutPlan(
             pass: pass,
             state: state,
             selection: selection,
             arrival: arrival,
-            snapshot: snapshot
+            snapshot: snapshot,
+            firstProjection: consume projection
         )
         plan.niriRestorePlacements = pass.engine.persistedPlacements(in: pass.wsId)
+        plan.quietArrivalTokens = snapshot.quietArrivalTokens
 
         return plan
     }
 
+    private func prepareRelayoutProjection(
+        pass: borrowing NiriLayoutPass, state: inout ViewportState
+    ) -> [NiriProjectedColumn]? {
+        guard pass.engine.shrinkToFit else { return nil }
+        let columns = pass.engine.projectedColumns(in: pass.wsId)
+        pass.engine.autoFitIfRequested(context: pass.interactionContext, projection: columns.span, state: &state)
+        return columns
+    }
+
     private func restoreInitialNiriPlacementsIfNeeded(
-        pass: NiriLayoutPass
+        pass: NiriLayoutPass,
+        ignoring quietArrivalTokens: Set<WindowToken>
     ) {
         guard let controller else { return }
 
         var placements: [WindowToken: PersistedNiriPlacement] = [:]
         placements.reserveCapacity(pass.windowTokens.count)
 
-        for token in pass.windowTokens {
+        for token in pass.windowTokens where !quietArrivalTokens.contains(token) {
             if let placement = controller.workspaceManager.restoreIntent(for: token)?.niriPlacement {
                 placements[token] = placement
             }
@@ -260,14 +294,14 @@ extension NiriLayoutHandler {
         pass: NiriLayoutPass,
         state: inout ViewportState,
         removal: RemovalContext,
-        preferredFocusToken: WindowToken?,
+        snapshot: NiriWorkspaceSnapshot,
         viewOriginBeforeInsertion: CGFloat?
     ) -> InsertionContext {
         let currentSelection = state.selectedNodeId
         syncWindowsAndInstallConstraints(
             pass: pass,
             selectedNodeId: currentSelection,
-            preferredFocusToken: preferredFocusToken
+            preferredFocusToken: snapshot.preferredFocusToken
         )
         let newTokens = pass.windowTokens.filter { !removal.existingHandleIds.contains($0) }
         let visibleNewTokens = newTokens.filter {
@@ -290,7 +324,8 @@ extension NiriLayoutHandler {
             let insertedBeforeActive = newColumnData.filter { $0.colIdx <= originalActiveIdx }
             if !insertedBeforeActive.isEmpty, !removal.removedColumn {
                 let totalInsertedSpan = insertedBeforeActive.reduce(CGFloat(0)) { total, data in
-                    total + data.col[keyPath: pass.primarySpanKeyPath] + pass.gap
+                    let isQuiet = data.col.windowNodes.allSatisfy { snapshot.quietArrivalTokens.contains($0.token) }
+                    return isQuiet ? total : total + data.col[keyPath: pass.primarySpanKeyPath] + pass.gap
                 }
                 state.rebaseOffset(by: -totalInsertedSpan)
                 state.activeColumnIndex = originalActiveIdx + insertedBeforeActive.count
@@ -305,6 +340,7 @@ extension NiriLayoutHandler {
                 )
             }
         }
+        pass.engine.glideIntoStrip(visibleNewTokens, context: pass.interactionContext, state: state)
 
         return InsertionContext(
             newTokens: visibleNewTokens,
@@ -325,7 +361,7 @@ extension NiriLayoutHandler {
             engine: engine,
             monitor: monitor,
             orientation: snapshot.monitor.orientation,
-            insetFrame: snapshot.monitor.workingFrame,
+            insetFrame: snapshot.niriWorkingFrame,
             gap: snapshot.gap,
             windows: snapshot.windows,
             windowTokens: snapshot.windows.map(\.token)
@@ -365,7 +401,9 @@ extension NiriLayoutHandler {
         engine: NiriLayoutEngine,
         monitor: Monitor,
         sampledAnimationTime: TimeInterval?,
-        isSettled: Bool
+        isSettled: Bool,
+        edgeTuck: NiriEdgeTuck = .settledOnly,
+        recordsPresentationGeometry: Bool = false
     ) -> (frames: [WindowToken: CGRect], hiddenHandles: [WindowToken: HideSide]) {
         let gaps = LayoutGaps(
             horizontal: snapshot.gap,
@@ -373,11 +411,18 @@ extension NiriLayoutHandler {
         )
 
         let area = WorkingAreaContext(
-            workingFrame: snapshot.monitor.workingFrame,
+            workingFrame: snapshot.niriWorkingFrame,
+            singleWindowFrame: snapshot.monitor.workingFrame,
             borderSafeFillFrame: snapshot.monitor.borderSafeFillFrame,
-            fullscreenLayoutFrame: snapshot.monitor.fullscreenLayoutFrame,
+            fullscreenLayoutFrame: snapshot.fullscreenLayoutFrame,
             viewFrame: snapshot.monitor.frame,
             scale: snapshot.monitor.scale
+        )
+
+        let offsets = controller?.workspaceManager.animationDriver.renderOffsets(
+            in: snapshot.workspaceId,
+            semanticOffset: snapshot.viewportState.viewOffset,
+            at: sampledAnimationTime ?? CACurrentMediaTime()
         )
 
         return engine.calculateCombinedLayoutUsingPools(
@@ -387,17 +432,11 @@ extension NiriLayoutHandler {
             state: snapshot.viewportState,
             workingArea: area,
             animationTime: sampledAnimationTime,
-            viewOffsetOverride: controller?.workspaceManager.animationDriver.liveViewOffset(
-                in: snapshot.workspaceId,
-                semanticOffset: snapshot.viewportState.viewOffset,
-                at: sampledAnimationTime ?? CACurrentMediaTime()
-            ),
-            settledVisibilityOffset: controller?.workspaceManager.animationDriver.settledVisibilityOffset(
-                in: snapshot.workspaceId,
-                semanticOffset: snapshot.viewportState.viewOffset
-            ),
-            isSettled: isSettled,
-            excludedTokens: snapshot.excludedTokens
+            viewOffsetOverride: offsets?.liveOffset,
+            settledVisibilityOffset: offsets?.settledVisibilityOffset,
+            isSettled: isSettled, edgeTuck: edgeTuck,
+            excludedTokens: snapshot.excludedTokens, edgePictures: snapshot.edgePictures,
+            recordsPresentationGeometry: recordsPresentationGeometry
         )
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -17,7 +17,7 @@ extension AXEventHandler {
         guard let controller else { return }
         let completesPendingManagedReplacement = admissionRetryStateByWindowId[windowId].map { state in
             guard !state.exhausted,
-                  case let .identityRebind(retryOld, retryNew, metadata, _, _) = state.trigger
+                  case let .identityRebind(retryOld, retryNew, metadata, _, _, _) = state.trigger
             else {
                 return false
             }
@@ -55,6 +55,9 @@ extension AXEventHandler {
            let closeProbe
         {
             handleSameAppCloseProbeDeadline(closeProbe, focusedToken: newWindow.token)
+        }
+        if oldWindow.token.windowId != newWindow.token.windowId, entry.observedState.isNativeWithdrawn {
+            enqueueLifecycleQuery(windowId: windowId, kind: .visibilityChanged(cause: .recheck))
         }
     }
 
@@ -115,7 +118,7 @@ extension AXEventHandler {
         }
         let focusTransactionIds = controller.dwindleLayoutHandler
             .groupReveals.currentPendingGroupRevealFocusTransactionIds(for: oldToken)
-        return controller.withRuntimeFrameJobCancellationSuppressed {
+        let rekeyedEntry: WindowState? = controller.withRuntimeFrameJobCancellationSuppressed {
             guard let entry = controller.workspaceManager.rekeyWindow(
                 from: oldToken,
                 to: newToken,
@@ -126,6 +129,10 @@ extension AXEventHandler {
                 return nil
             }
 
+            let markRekeyResult = controller.windowMarkRegistry.rekey(from: oldToken, to: newToken)
+            if markRekeyResult == .conflict {
+                Log.reconcile.error("Runtime window mark rekey conflict from \(oldToken) to \(newToken)")
+            }
             controller.intentLedger.rekeyManagedRequest(from: oldToken, to: newToken)
             controller.rekeyScratchpadWindowResources(from: oldToken, to: newToken, axRef: axRef)
             controller.layoutRefreshController.rekeyPendingRevealTransaction(
@@ -145,5 +152,26 @@ extension AXEventHandler {
             )
             return entry
         }
+        if let rekeyedEntry, let frame = managedReplacementMetadata?.readOnlyAdmissionFrame {
+            return applyReadOnlyReplacementAdmission(frame: frame, entry: rekeyedEntry, controller: controller)
+        }
+        return rekeyedEntry
+    }
+
+    private func applyReadOnlyReplacementAdmission(
+        frame: CGRect, entry: WindowState, controller: WMController
+    ) -> WindowState? {
+        let manager = controller.workspaceManager
+        guard manager.setWindowMode(.floating, for: entry.token) else { return entry }
+        manager.updateFloatingGeometry(
+            frame: frame,
+            for: entry.token,
+            referenceMonitor: manager.monitor(for: entry.workspaceId),
+            restoreToFloating: true
+        )
+        controller.layoutRefreshController.requestRelayout(
+            reason: .windowRuleReevaluation, affectedWorkspaceIds: [entry.workspaceId], suppressWindowActivation: true
+        )
+        return manager.entry(for: entry.token)
     }
 }

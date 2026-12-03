@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -24,7 +24,6 @@ extension AXEventHandler {
         let shouldConfirmRequest: Bool
         let source: ActivationEventSource
         let focusObservation: EchoClassification
-        let omitsExplicitOrdering: Bool
     }
 
     func handleManagedAppActivation(
@@ -129,13 +128,6 @@ extension AXEventHandler {
         }
         let shouldConfirmRequest = request.confirmRequest ?? true
         let focusObservation = controller.intentLedger.classifyFocusObservation(token: entry.token)
-        let omitsExplicitOrdering = switch focusObservation {
-        case let .echoOf(intent),
-             let .lateEcho(intent):
-            intent.origin == .focusFollowsMouse && !controller.settings.focus.raiseOnMouseFocus
-        case .external:
-            false
-        }
         return ManagedActivationObservation(
             entry: entry,
             isWorkspaceActive: isWorkspaceActive,
@@ -145,8 +137,7 @@ extension AXEventHandler {
             activeRequest: activeRequest,
             shouldConfirmRequest: shouldConfirmRequest,
             source: request.source,
-            focusObservation: focusObservation,
-            omitsExplicitOrdering: omitsExplicitOrdering
+            focusObservation: focusObservation
         )
     }
 
@@ -218,13 +209,18 @@ extension AXEventHandler {
         _ observation: ManagedActivationObservation,
         controller: WMController
     ) {
-        if !observation.omitsExplicitOrdering,
-           observation.isRetriedAuthoritativeSystemModalFocus,
-           frontmostApplicationPIDProvider() == observation.entry.pid,
-           controller.workspaceManager.nativeManagedFocusToken == observation.entry.token
-        {
-            controller.performWindowOrdering(windowId: observation.entry.windowId)
+        guard observation.isRetriedAuthoritativeSystemModalFocus,
+              frontmostApplicationPIDProvider() == observation.entry.pid,
+              controller.workspaceManager.nativeManagedFocusToken == observation.entry.token
+        else { return }
+        switch observation.focusObservation {
+        case let .echoOf(intent),
+             let .lateEcho(intent):
+            guard controller.shouldRaiseManagedFocus(origin: intent.origin, entry: observation.entry) else { return }
+        case .external:
+            break
         }
+        controller.performWindowOrdering(windowId: observation.entry.windowId)
     }
 
     private func activateManagedLayoutTarget(
@@ -272,19 +268,26 @@ extension AXEventHandler {
             intent.origin.preservesViewportOnActivation
         case .external: false
         }
-        let preserveViewport = controller.workspaceManager.animationDriver.hasMotion(in: wsId)
+        let animationDriver = controller.workspaceManager.animationDriver
+        let preserveViewport = animationDriver.hasUserMotion(in: wsId)
             || preservesPointerViewport
             || preservesAppTerminationRecoveryViewport(for: entry.token)
+        let clickFocusWithoutScrolling = controller.settings.focus.clickFocusWithoutScrolling
+            && hasRecentMouseFocusIntent(for: entry.token)
+            && engine.effectiveSettings(in: wsId).centerFocusedColumn != .always
         let preserveReplacementViewport = isProtectedManagedReplacementFocus(
             token: entry.token,
             workspaceId: wsId
         )
+        let defersClickScroll = !clickFocusWithoutScrolling
+            && controller.mouseEventHandler.deferClickScrollIfPressed(on: entry.token)
         controller.niriLayoutHandler.activateNode(
             node, in: wsId, state: &state,
             options: managedActivationOptions(
                 isWorkspaceActive: observation.isWorkspaceActive,
                 preserveViewport: preserveViewport,
-                preserveReplacementViewport: preserveReplacementViewport
+                preserveReplacementViewport: preserveReplacementViewport || defersClickScroll,
+                clickFocusWithoutScrolling: clickFocusWithoutScrolling
             )
         )
         _ = controller.workspaceManager.applySessionPatch(
@@ -304,7 +307,8 @@ extension AXEventHandler {
     private func managedActivationOptions(
         isWorkspaceActive: Bool,
         preserveViewport: Bool,
-        preserveReplacementViewport: Bool
+        preserveReplacementViewport: Bool,
+        clickFocusWithoutScrolling: Bool
     ) -> NodeActivationOptions {
         if preserveReplacementViewport {
             return .init(
@@ -322,6 +326,15 @@ extension AXEventHandler {
                 layoutRefresh: false,
                 axFocus: false,
                 startAnimation: false
+            )
+        }
+        if clickFocusWithoutScrolling {
+            return .init(
+                ensureVisible: false,
+                layoutRefresh: false,
+                axFocus: false,
+                startAnimation: false,
+                clickFocusWithoutScrolling: true
             )
         }
         return .init(layoutRefresh: isWorkspaceActive, axFocus: false)

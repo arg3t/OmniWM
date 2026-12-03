@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -17,7 +17,6 @@ private struct PerformanceOwnerSnapshots {
     let input: MouseEventHandler.PerformanceSnapshot?
     let hiddenBar: HiddenBarController.PerformanceSnapshot?
     let clipboard: ClipboardHistoryService.PerformanceSnapshot?
-    let secureInput: SecureInputMonitor.PerformanceSnapshot?
     let sleep: SleepPreventionManager.PerformanceSnapshot?
     let ax: AppAXContextRuntimeSnapshot
     let pidBuffer: AXManagerPIDBufferRuntimeSnapshot
@@ -152,12 +151,10 @@ private struct PerformanceOwnerSnapshots {
 
     private func appendPeriodicServices(to lines: inout [String]) {
         if let clipboard,
-           let secureInput,
            let sleep
         {
             lines.append(
-                "periodic clipboard=\(clipboard.timerFires) secureInput=\(secureInput.recoveryTimerFires)"
-                    + " sleepAssertions=\(sleep.assertionAcquisitions)"
+                "periodic clipboard=\(clipboard.timerFires) sleepAssertions=\(sleep.assertionAcquisitions)"
             )
         }
     }
@@ -215,6 +212,11 @@ extension WMController {
         traceCaptureCoordinator.status
     }
 
+    func syncScopeValidationWithRecording() {
+        let status = traceCaptureCoordinator.status
+        workspaceManager.scopeValidationRequested = status.isActive && status.profile == .problem
+    }
+
     @discardableResult
     func toggleTraceCapture(
         desiredState: TraceCaptureDesiredState = .toggle,
@@ -240,6 +242,14 @@ extension WMController {
             performanceMetricsEnd: { [weak self] in
                 guard profile == .performance else { return }
                 performanceSnapshots.finalOwnerSnapshots = self?.endPerformanceMetricsCapture()
+            },
+            traceMetricsBegin: { [weak self] in
+                await self?.workspaceBarManager.shellHost?.beginTraceCapture()
+            },
+            traceMetricsEnd: { [weak self] in
+                ShellWidgetHost.sealTraceCapture()
+                await self?.workspaceBarManager.shellHost?.endTraceCapture()
+                await ShellWidgetHost.finishTraceRetirements()
             },
             automaticEvidenceProvider: { [weak self] in
                 await self?.automaticTraceEvidence() ?? "status=controller_unavailable"
@@ -310,7 +320,6 @@ extension WMController {
         mouseEventHandler.beginPerformanceCapture()
         hiddenBarController.performance.begin()
         clipboardHistoryService.beginPerformanceCapture()
-        secureInputMonitor.beginPerformanceCapture()
         SleepPreventionManager.shared.beginPerformanceCapture()
         AppAXContextRuntimeMetrics.shared.beginCapture(
             initialDepths: AppAXContextRegistry.aggregateRuntimeMailboxDepths()
@@ -329,7 +338,6 @@ extension WMController {
             input: mouseEventHandler.performanceSnapshot(),
             hiddenBar: hiddenBarController.performance.snapshot(),
             clipboard: clipboardHistoryService.performanceSnapshot(),
-            secureInput: secureInputMonitor.performanceSnapshot(),
             sleep: SleepPreventionManager.shared.performanceSnapshot(),
             ax: AppAXContextRuntimeMetrics.shared.snapshot(),
             pidBuffer: axManager.pidBufferRuntimeSnapshot(),
@@ -346,7 +354,6 @@ extension WMController {
             input: mouseEventHandler.endPerformanceCapture(),
             hiddenBar: hiddenBarController.performance.end(),
             clipboard: clipboardHistoryService.endPerformanceCapture(),
-            secureInput: secureInputMonitor.endPerformanceCapture(),
             sleep: SleepPreventionManager.shared.endPerformanceCapture(),
             ax: endAXRuntimeCapture(),
             pidBuffer: endPIDBufferRuntimeCapture(),

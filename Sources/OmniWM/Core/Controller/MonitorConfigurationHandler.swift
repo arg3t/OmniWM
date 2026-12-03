@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -20,10 +20,16 @@ struct MonitorConfigurationHandler {
     }
 
     mutating func startObserving() {
-        displayObserver = DisplayConfigurationObserver()
-        displayObserver?.setEventHandler { event in
+        guard let controller else { return }
+        let observer = DisplayConfigurationObserver(
+            initialMonitors: controller.workspaceManager.monitors,
+            monitorSampler: currentMonitorsProvider
+        )
+        observer.setEventHandler { event in
             EventIntake.post(.display(event))
         }
+        displayObserver = observer
+        observer.sampleNow()
     }
 
     func handle(_ event: DisplayConfigurationObserver.DisplayEvent) {
@@ -88,5 +94,6 @@ struct MonitorConfigurationHandler {
 
         inventory.schedule(reason: .monitorConfigurationChanged)
         controller.reapplyQuakeTerminalGeometryForMonitorChange()
+        controller.refreshKeyboardModeIndicator()
     }
 }

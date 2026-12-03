@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -25,6 +25,13 @@ enum AXAttributeValue {
     static func isElement(_ value: CFTypeRef?) -> Bool {
         guard let value else { return false }
         return CFGetTypeID(value) == AXUIElementGetTypeID()
+    }
+
+    static func rectValue(_ value: CFTypeRef?) -> CGRect? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cgRect, &rect) else { return nil }
+        return rect
     }
 
     static func frame(positionValue: Any?, sizeValue: Any?) -> CGRect? {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -7,49 +7,30 @@ import XCTest
 
 @MainActor
 final class WorkspaceBarIconOverridesSettingsTests: XCTestCase {
-    func testDottedBundleIDRoundTripsAndUnknownKeysArePreserved() throws {
+    func testDottedBundleIDRoundTripsAndUnknownKeysAreRejected() throws {
         var export = SettingsExport.defaults()
         export.workspaceBar.iconOverrides = [
             "com.example.App": "bundle-resource:AppIconDark",
             "org.example.Other": "/tmp/other.png"
         ]
 
-        let canonical = try SettingsTOMLCodec.encode(export)
+        let canonical = try SettingsLuauDocument.initialSource(export)
         let canonicalText = try XCTUnwrap(String(bytes: canonical, encoding: .utf8))
-        XCTAssertTrue(canonicalText.contains("[workspaceBar.iconOverrides]"))
+        XCTAssertTrue(canonicalText.contains("iconOverrides = {"))
         XCTAssertTrue(
             canonicalText.contains(
-                "\"com.example.App\" = \"bundle-resource:AppIconDark\""
+                "[\"com.example.App\"] = \"bundle-resource:AppIconDark\""
             )
         )
         XCTAssertEqual(
-            try SettingsTOMLCodec.decode(canonical).workspaceBar.iconOverrides,
+            try SettingsLuauFixture.decode(canonical).workspaceBar.iconOverrides,
             export.workspaceBar.iconOverrides
         )
-        XCTAssertTrue(SettingsTOMLCodec.unknownKeyPaths(in: canonical).isEmpty)
-
-        let previous = Data(
-            """
-            \(canonicalText)
-
-            [workspaceBar.futureAppearance]
-            glow = true
-            """.utf8
-        )
-        let preserving = try SettingsTOMLCodec.encode(export, preservingUnknownKeysFrom: previous)
-        let preservingText = try XCTUnwrap(String(bytes: preserving, encoding: .utf8))
-
-        XCTAssertTrue(preservingText.contains("[workspaceBar.futureAppearance]"))
-        XCTAssertTrue(preservingText.contains("glow = true"))
-        XCTAssertEqual(
-            try SettingsTOMLCodec.decode(preserving).workspaceBar.iconOverrides,
-            export.workspaceBar.iconOverrides
-        )
-        XCTAssertTrue(
-            SettingsTOMLCodec.unknownKeyPaths(in: preserving).contains(
-                "workspaceBar.futureAppearance"
-            )
-        )
+        XCTAssertNoThrow(try SettingsLuauFixture.decode(canonical))
+        let invalid = Data("return { workspaceBar = { futureAppearance = { glow = true } } }".utf8)
+        XCTAssertThrowsError(try SettingsLuauFixture.decode(invalid)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("workspaceBar.futureAppearance"))
+        }
     }
 
     func testApplyExportNormalizesCaseCollisionsDeterministically() {
@@ -129,46 +110,33 @@ final class WorkspaceBarIconOverridesSettingsTests: XCTestCase {
         XCTAssertTrue(
             settings.workspaceBar.setIconOverride("before.png", for: "com.example.Before")
         )
+        XCTAssertTrue(settings.workspaceBar.addExcludedBundleID("com.example.before"))
         var externalReloadCount = 0
+        let reloaded = expectation(description: "External settings applied")
+        reloaded.assertForOverFulfill = false
         settings.onExternalSettingsReloaded = {
             externalReloadCount += 1
+            reloaded.fulfill()
         }
+        defer { settings.onExternalSettingsReloaded = nil }
         var external = SettingsExport.defaults()
+        external.workspaceBar.excludedBundleIDs = ["  com.example.After  "]
         external.workspaceBar.iconOverrides = [
             "  com.example.After  ": " icons/after.icns ",
             "org.example.Blank": "\n"
         ]
 
-        try SettingsTOMLCodec.encode(external).write(to: persistence.fileURL, options: .atomic)
-        for _ in 0 ..< 200 {
-            if externalReloadCount > 0 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try SettingsLuauDocument.initialSource(external).write(to: persistence.fileURL, options: .atomic)
+        await fulfillment(of: [reloaded], timeout: failureBound)
 
         XCTAssertEqual(externalReloadCount, 1)
+        XCTAssertEqual(settings.workspaceBar.excludedBundleIDs, ["com.example.After"])
+        XCTAssertFalse(settings.workspaceBar.excludedBundleIDs.contains("com.example.before"))
         XCTAssertEqual(
             settings.workspaceBar.iconOverrides,
             ["com.example.After": "icons/after.icns"]
         )
         XCTAssertNil(settings.workspaceBar.iconOverrideValue(for: "com.example.Before"))
-    }
-
-    private func removingTOMLTable(named tableName: String, from text: String) -> String {
-        var skipping = false
-        var retained: [Substring] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line == "[\(tableName)]" {
-                skipping = true
-                continue
-            }
-            if skipping, line.hasPrefix("[") {
-                skipping = false
-            }
-            if !skipping {
-                retained.append(line)
-            }
-        }
-        return retained.joined(separator: "\n")
     }
 
     private func makeSettingsStore() -> SettingsStore {

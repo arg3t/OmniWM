@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 enum WindowMovementAction: Equatable, Hashable {
@@ -19,10 +20,12 @@ extension WindowMovementAction {
     func actionDisplayName() -> LocalizedStringResource {
         switch self {
         case .down: LocalizedStringResource(
-                "command.window.reorderDown", defaultValue: "Reorder Window Down", table: "Commands", bundle: .omniWM
+                "command.window.reorderDown", defaultValue: "Move Window to Next Position", table: "Commands",
+                bundle: .omniWM
             )
         case .up: LocalizedStringResource(
-                "command.window.reorderUp", defaultValue: "Reorder Window Up", table: "Commands", bundle: .omniWM
+                "command.window.reorderUp", defaultValue: "Move Window to Previous Position", table: "Commands",
+                bundle: .omniWM
             )
         case .downOrToWorkspaceDown: LocalizedStringResource(
                 "command.window.downOrWorkspaceDown", defaultValue: "Move Window Down or to Workspace Down",
@@ -41,12 +44,14 @@ extension WindowMovementAction {
                 bundle: .omniWM
             )
         case .consumeIntoColumn: LocalizedStringResource(
-                "command.window.consumeIntoColumn", defaultValue: "Consume Window into Column", table: "Commands",
-                bundle: .omniWM
+                "command.window.consumeIntoColumn",
+                defaultValue: "Pull Top Window from Next Column into Focused Column",
+                table: "Commands", bundle: .omniWM
             )
         case .expelFromColumn: LocalizedStringResource(
-                "command.window.expelFromColumn", defaultValue: "Expel Window from Column", table: "Commands",
-                bundle: .omniWM
+                "command.window.expelFromColumn",
+                defaultValue: "Push Bottom Window from Focused Column into New Column",
+                table: "Commands", bundle: .omniWM
             )
         }
     }

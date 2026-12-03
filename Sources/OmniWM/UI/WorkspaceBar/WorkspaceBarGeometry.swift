@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 
 struct WorkspaceBarSplitLayout: Equatable {
     let activeFrame: CGRect
     let secondaryFrame: CGRect?
+}
+
+struct WorkspaceBarZones: Equatable {
+    let notch: ClosedRange<CGFloat>?
+    let mode: WorkspaceBarFullWidthNotchMode
 }
 
 struct WorkspaceBarSplitAvailableWidths: Equatable {
@@ -23,17 +28,14 @@ private struct WorkspaceBarSplitMetrics {
 }
 
 struct WorkspaceBarGeometry: Equatable {
+    static let cornerRadius: CGFloat = 8
     static let notchGap: CGFloat = 8
     static let minimumSplitSideSpace: CGFloat = 60
     static let minimumIslandWidth: CGFloat = 40
-    static func statsButtonAnchor(buttonFrame: CGRect) -> CGPoint {
-        CGPoint(x: buttonFrame.midX, y: buttonFrame.minY)
-    }
-
     let effectivePosition: WorkspaceBarPosition
     let menuBarHeight: CGFloat
     let barHeight: CGFloat
-    let reservedTopInset: CGFloat
+    let reservedInsets: Struts
 
     static func resolve(
         monitor: Monitor,
@@ -48,33 +50,147 @@ struct WorkspaceBarGeometry: Equatable {
             resolved: resolved
         )
         let barHeight = isFill ? resolvedMenuBarHeight : max(0, CGFloat(resolved.height))
-        let reservedTopInset = isFill ? 0 : (isVisible && resolved.reserveLayoutSpace ? barHeight : 0)
+        let reservedInset = resolved.autoHide ? 0 : (isVisible && resolved.reserveLayoutSpace ? barHeight : 0)
 
+        var insets = Struts.zero
+        switch effectivePosition {
+        case .overlappingMenuBar:
+            if reservedInset > 0 {
+                let y = isFill
+                    ? monitor.frame.maxY - barHeight
+                    : overMenuBarOriginY(monitor: monitor, resolved: resolved, barHeight: barHeight)
+                insets.top = max(0, monitor.visibleFrame.maxY - y)
+            }
+        case .belowMenuBar:
+            if reservedInset > 0 {
+                let visibleMenuBarHeight = max(0, monitor.frame.maxY - monitor.visibleFrame.maxY)
+                insets.top = reservedInset + max(0, resolvedMenuBarHeight - visibleMenuBarHeight)
+            }
+        case .bottom: insets.bottom = reservedInset
+        case .left: insets.left = reservedInset
+        case .right: insets.right = reservedInset
+        }
         return WorkspaceBarGeometry(
             effectivePosition: effectivePosition,
             menuBarHeight: resolvedMenuBarHeight,
             barHeight: barHeight,
-            reservedTopInset: reservedTopInset
+            reservedInsets: insets
         )
     }
 
+    static func overMenuBarOriginY(monitor: Monitor, resolved: ResolvedBarSettings, barHeight: CGFloat) -> CGFloat {
+        let top = resolved.fullWidth ? monitor.frame.maxY - barHeight : monitor.visibleFrame.maxY
+        return constrainedOriginY(top + CGFloat(resolved.yOffset), height: barHeight, screenFrame: monitor.frame)
+    }
+
+    static func constrainedOriginY(_ originY: CGFloat, height: CGFloat, screenFrame: CGRect) -> CGFloat {
+        max(screenFrame.minY, min(originY, screenFrame.maxY - height))
+    }
+
     func frame(
-        fittingWidth: CGFloat,
+        fittingLength: CGFloat,
         monitor: Monitor,
         resolved: ResolvedBarSettings
     ) -> CGRect {
         if resolved.notchMode == .fillLeftOfNotch {
             return fillLeftOfNotchFrame(for: monitor)
         }
+        if resolved.fullWidth {
+            return fullWidthFrame(monitor: monitor, resolved: resolved)
+        }
 
-        let width = max(fittingWidth, Self.minimumIslandWidth)
-        var x = monitor.frame.midX - width / 2
+        if effectivePosition.isVertical {
+            let length = min(max(fittingLength, Self.minimumIslandWidth), monitor.visibleFrame.height)
+            return CGRect(
+                x: (effectivePosition == .left ? monitor.visibleFrame.minX : monitor.visibleFrame.maxX - barHeight)
+                    + CGFloat(resolved.xOffset),
+                y: monitor.visibleFrame.midY - length / 2 + CGFloat(resolved.yOffset),
+                width: barHeight, height: length
+            )
+        }
+        var width = max(fittingLength, Self.minimumIslandWidth)
+        let centerX = effectivePosition == .bottom ? monitor.visibleFrame.midX : monitor.frame.midX
+        var x = centerX - width / 2
+        if let anchor = rightOfNotchAnchor(monitor: monitor, resolved: resolved) {
+            x = anchor
+            width = min(width, availableWidth(monitor: monitor, resolved: resolved))
+        }
         var y = originY(for: monitor)
 
         x += CGFloat(resolved.xOffset)
         y += CGFloat(resolved.yOffset)
 
         return CGRect(x: x, y: y, width: width, height: barHeight)
+    }
+
+    func zones(frame: CGRect, monitor: Monitor, resolved: ResolvedBarSettings) -> WorkspaceBarZones? {
+        if resolved.notchMode == .fillLeftOfNotch {
+            return WorkspaceBarZones(notch: nil, mode: .off)
+        }
+        guard resolved.fullWidth else { return nil }
+        let notch = effectivePosition == .overlappingMenuBar && monitor.hasNotch ? monitor.notchRange : nil
+        return WorkspaceBarZones(
+            notch: notch.map { $0.lowerBound - frame.minX ... $0.upperBound - frame.minX },
+            mode: resolved.fullWidthNotchMode
+        )
+    }
+
+    private func fullWidthFrame(monitor: Monitor, resolved: ResolvedBarSettings) -> CGRect {
+        let visible = monitor.visibleFrame
+        if effectivePosition.isVertical {
+            return CGRect(
+                x: (effectivePosition == .left ? visible.minX : visible.maxX - barHeight) + CGFloat(resolved.xOffset),
+                y: visible.minY,
+                width: barHeight,
+                height: visible.height
+            )
+        }
+        let overMenuBar = effectivePosition == .overlappingMenuBar
+        let span = overMenuBar || resolved.fullWidthIgnoresDock ? monitor.frame : visible
+        return CGRect(
+            x: span.minX,
+            y: overMenuBar
+                ? Self.overMenuBarOriginY(monitor: monitor, resolved: resolved, barHeight: barHeight)
+                : Self.constrainedOriginY(
+                    originY(for: monitor) + CGFloat(resolved.yOffset),
+                    height: barHeight,
+                    screenFrame: monitor.frame
+                ),
+            width: span.width,
+            height: barHeight
+        )
+    }
+
+    func autoHideRegions(
+        frame: CGRect,
+        monitor: Monitor,
+        resolved: ResolvedBarSettings
+    ) -> (activation: CGRect, retention: CGRect) {
+        let activation: CGRect
+        let retention: CGRect
+        switch effectivePosition {
+        case .overlappingMenuBar,
+             .belowMenuBar:
+            let edge = resolved.yOffset == 0 || resolved.notchMode == .fillLeftOfNotch
+                ? monitor.frame.maxY : frame.maxY
+            activation = CGRect(x: frame.minX, y: edge - 1, width: frame.width, height: 1)
+            retention = CGRect(
+                x: monitor.frame.minX,
+                y: frame.minY,
+                width: monitor.frame.width,
+                height: edge - frame.minY
+            )
+        case .bottom:
+            activation = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 1)
+            retention = CGRect(x: monitor.frame.minX, y: frame.minY, width: monitor.frame.width, height: frame.height)
+        case .left:
+            activation = CGRect(x: frame.minX, y: frame.minY, width: 1, height: frame.height)
+            retention = CGRect(x: frame.minX, y: monitor.frame.minY, width: frame.width, height: monitor.frame.height)
+        case .right:
+            activation = CGRect(x: frame.maxX - 1, y: frame.minY, width: 1, height: frame.height)
+            retention = CGRect(x: frame.minX, y: monitor.frame.minY, width: frame.width, height: monitor.frame.height)
+        }
+        return (activation.intersection(monitor.frame), retention.intersection(monitor.frame))
     }
 
     private func fillLeftOfNotchFrame(for monitor: Monitor) -> CGRect {
@@ -88,6 +204,20 @@ struct WorkspaceBarGeometry: Equatable {
             width: max(0, maxX - frame.minX),
             height: menuBarHeight
         )
+    }
+
+    func availableWidth(monitor: Monitor, resolved: ResolvedBarSettings) -> CGFloat {
+        guard let anchor = rightOfNotchAnchor(monitor: monitor, resolved: resolved) else {
+            return monitor.frame.width
+        }
+        return max(0, monitor.frame.maxX - anchor - CGFloat(resolved.xOffset))
+    }
+
+    private func rightOfNotchAnchor(monitor: Monitor, resolved: ResolvedBarSettings) -> CGFloat? {
+        guard resolved.notchMode == .rightOfNotch, monitor.hasNotch,
+              let notch = monitor.notchRange
+        else { return nil }
+        return notch.upperBound + Self.notchGap
     }
 
     func splitFrame(
@@ -153,7 +283,14 @@ struct WorkspaceBarGeometry: Equatable {
     }
 
     func originY(for monitor: Monitor) -> CGFloat {
-        effectivePosition == .belowMenuBar ? monitor.visibleFrame.maxY - barHeight : monitor.visibleFrame.maxY
+        switch effectivePosition {
+        case .overlappingMenuBar: monitor.visibleFrame.maxY
+        case .belowMenuBar:
+            min(monitor.visibleFrame.maxY, monitor.frame.maxY - menuBarHeight) - barHeight
+        case .bottom,
+             .left,
+             .right: monitor.visibleFrame.minY
+        }
     }
 
     static func effectivePosition(
@@ -161,7 +298,8 @@ struct WorkspaceBarGeometry: Equatable {
         resolved: ResolvedBarSettings
     ) -> WorkspaceBarPosition {
         if monitor.hasNotch,
-           resolved.notchMode == .moveBelowMenuBar,
+           resolved.notchMode == .moveBelowMenuBar
+           || (resolved.notchMode == .rightOfNotch && monitor.notchRange == nil),
            resolved.position == .overlappingMenuBar
         {
             return .belowMenuBar
@@ -169,9 +307,11 @@ struct WorkspaceBarGeometry: Equatable {
         return resolved.position
     }
 
+    static let hiddenMenuBarHeight: CGFloat = 28
+
     static func menuBarHeight(for monitor: Monitor) -> CGFloat {
         let height = monitor.frame.maxY - monitor.visibleFrame.maxY
-        return height > 0 ? height : 28
+        return max(monitor.notchHeight, height > 1 ? height : hiddenMenuBarHeight)
     }
 
     private func splitMetrics(

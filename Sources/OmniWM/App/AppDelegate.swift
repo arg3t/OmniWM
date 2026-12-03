@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Observation
@@ -30,26 +30,13 @@ public final class AppBootstrapState {
         settings != nil && controller != nil
     }
 
-    public func registerRedirectWindow(_ window: NSWindow) {
-        OwnedWindowRegistry.shared.register(window)
-    }
-
-    public func unregisterRedirectWindow(_ window: NSWindow) {
-        OwnedWindowRegistry.shared.unregister(window)
-    }
-
-    public func showSettingsAndCloseRedirectWindow(_ window: NSWindow?) {
+    public func showSettings() {
         guard let settings, let controller else { return }
-        SettingsWindowController.shared.show(
+        controller.settingsWindowController.show(
             settings: settings,
             controller: controller,
             updateCoordinator: updateCoordinator
         )
-        guard let window else { return }
-        unregisterRedirectWindow(window)
-        DispatchQueue.main.async {
-            window.close()
-        }
     }
 }
 
@@ -61,18 +48,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
     }
 
+    var welcomeWindowController = WelcomeWindowController.shared
     private var statusBarController: StatusBarController?
     private var ipcServer: IPCServerLifecycle?
     private var cliManager: AppCLIManager?
     private var updateCoordinator: (any AppUpdateCoordinating)?
     private var runtimeStateStore: RuntimeStateStore?
     private var launchOverlayController: LaunchOverlayController?
-    private var monitorSetupScreenObserver: NSObjectProtocol?
-    private var monitorSetupEvaluationTask: Task<Void, Never>?
+    private var settingsConfigNoticeController: SettingsConfigNoticeController?
+    private(set) var monitorSetupScreenObserver: NSObjectProtocol?
+    private(set) var monitorSetupEvaluationTask: Task<Void, Never>?
     private var launchOverlayFinished = false
     private var launchPermissionsWindowController: LaunchPermissionsWindowController?
     private var didFinishBootstrap = false
     private var terminationPending = false
+
+    public func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        Self.sharedBootstrap?.showSettings()
+        return false
+    }
 
     public func applicationDidFinishLaunching(_: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
@@ -81,8 +75,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_: Notification) {
+        settingsConfigNoticeController = nil
         statusBarController?.cleanup()
         if let controller = AppDelegate.sharedBootstrap?.controller {
+            controller.stopConfigScript()
             if !terminationPending { controller.serviceLifecycleManager.stop() }
             controller.workspaceManager.flushPersistedWindowRestoreCatalogNow()
         }
@@ -107,9 +103,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func beginPermissionGate() {
         guard !didFinishBootstrap, launchPermissionsWindowController == nil else { return }
 
-        let windowController = LaunchPermissionsWindowController()
-        guard !windowController.snapshot.allGranted else {
-            finishBootstrap()
+        let runtimeState = RuntimeStateStore(directory: OmniWMStoragePaths.live.stateDirectory)
+        runtimeStateStore = runtimeState
+        let windowController = LaunchPermissionsWindowController(runtimeState: runtimeState)
+        guard windowController.needsPrompt else {
+            finishBootstrap(runtimeState: runtimeState)
             return
         }
 
@@ -118,7 +116,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController.show(
             onStart: { [weak self] in
                 self?.endPermissionGate()
-                self?.finishBootstrap()
+                self?.finishBootstrap(runtimeState: runtimeState)
             },
             onQuit: { [weak self] in
                 self?.endPermissionGate()
@@ -132,26 +130,32 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApplication.shared.setActivationPolicy(.accessory)
     }
 
-    func finishBootstrap() {
+    func finishBootstrap(runtimeState: RuntimeStateStore) {
         guard !didFinishBootstrap else { return }
         didFinishBootstrap = true
 
         let storagePaths = OmniWMStoragePaths.live
-        let runtimeState = RuntimeStateStore(directory: storagePaths.stateDirectory)
-        self.runtimeStateStore = runtimeState
 
-        let settings = SettingsStore(
-            persistence: SettingsFilePersistence(directory: storagePaths.configDirectory),
+        let settings = TOMLImportLaunch.loadSettings(
+            configDirectory: storagePaths.configDirectory,
             runtimeState: runtimeState
         )
-        let hiddenBarController = HiddenBarController(settings: settings)
+        let menuBarHold = MenuBarAutohideHold(runtimeState: runtimeState)
+        let hiddenBarController = HiddenBarController.live(
+            settings: settings,
+            menuBarHold: menuBarHold,
+            stateDirectory: storagePaths.stateDirectory
+        )
         let controller = WMController(
             settings: settings,
             hiddenBarController: hiddenBarController,
             clipboardHistoryDirectory: storagePaths.stateDirectory
         )
+        controller.workspaceBarManager.menuBarHold = menuBarHold
+        controller.workspaceBarManager.menuBarOverflow = NativeMenuBarOverflowWatcher()
         controller.applyPersistedSettings(settings)
-        startSystemMotionPreferenceObservation(controller)
+        controller.shellAppCatalog.startObserving()
+        startSystemPreferenceObservation(controller)
         let cliManager = AppCLIManager()
         let updateCoordinator = UpdateCoordinator(settings: settings, runtimeState: runtimeState)
         self.cliManager = cliManager
@@ -172,8 +176,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             updateCoordinator: updateCoordinator
         )
         controller.statusBarController = statusBarController
+        settingsConfigNoticeController = SettingsConfigNoticeController(
+            settings: settings,
+            ownedWindowRegistry: controller.ownedWindowRegistry
+        )
         observeSettings(settings, controller: controller)
         statusBarController?.setup()
+        startIPC(settings: settings, controller: controller)
+        updateCoordinator.startAutomaticChecks()
+
+        beginLaunchPresentation(runtimeState: runtimeState, controller: controller)
+    }
+
+    private func startIPC(settings: SettingsStore, controller: WMController) {
         do {
             try setIPCEnabled(settings.ipcEnabled, controller: controller)
         } catch {
@@ -181,15 +196,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 title: String(localized: "IPC Failed to Start"),
                 message: error.localizedDescription
             )
-            settings.ipcEnabled = false
+            settings.recordFailedIPCStart()
         }
-        updateCoordinator.startAutomaticChecks()
-
-        startMonitorSetupPresentationObservation()
-        playLaunchOverlay()
     }
 
     private func observeSettings(_ settings: SettingsStore, controller: WMController) {
+        controller.commandHandler.openWelcome = { [weak self, weak controller] in
+            if let controller { self?.presentWelcome(settings: settings, controller: controller, reason: .reopened) }
+        }
+        controller
+            .startConfigScript(at: settings.settingsFileURL.deletingLastPathComponent()
+                .appendingPathComponent(ConfigScriptController.fileName))
         settings.onIPCEnabledChanged = { [weak self, weak controller] isEnabled in
             guard let self, let controller else { return }
             do {
@@ -200,28 +217,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     message: error.localizedDescription
                 )
                 if isEnabled {
-                    settings.ipcEnabled = false
+                    settings.recordFailedIPCStart()
                 }
             }
         }
         settings.onExternalSettingsReloaded = { [weak controller] in
             guard let controller else { return }
             controller.applyPersistedSettings(settings)
+            controller.shellAppCatalog.requestRefresh()
         }
-        settings.onConfigNoticeChanged = { [weak controller] in
-            controller?.refreshDiagnosticsIssues()
-        }
-    }
-
-    private func playLaunchOverlay() {
-        let overlay = LaunchOverlayController()
-        launchOverlayController = overlay
-        overlay.play { [weak self] in
-            guard let self else { return }
-            launchOverlayController = nil
-            launchOverlayFinished = true
-            scheduleMonitorSetupEvaluation()
-        }
+        controller.observeConfirmedSettingsEdits()
+        observeConfigNotices(settings, controller: controller)
     }
 
     func startIPCServer(controller: WMController) throws {
@@ -246,18 +252,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ipcServer = nil
     }
 
-    private func startSystemMotionPreferenceObservation(_ controller: WMController) {
-        controller.motionPolicy.systemReducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        _ = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
-        ) { [weak controller] _ in
-            Task { @MainActor [weak controller] in
-                controller?.motionPolicy.systemReducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            }
-        }
-    }
-
-    private func startMonitorSetupPresentationObservation() {
+    func startMonitorSetupPresentationObservation() {
         guard monitorSetupScreenObserver == nil else { return }
         monitorSetupScreenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -270,8 +265,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func scheduleMonitorSetupEvaluation() {
-        guard launchOverlayFinished else { return }
+    func scheduleMonitorSetupEvaluation() {
+        guard launchOverlayFinished, monitorSetupScreenObserver != nil,
+              !welcomeWindowController.isVisible else { return }
         monitorSetupEvaluationTask?.cancel()
         monitorSetupEvaluationTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
@@ -280,17 +276,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func evaluateMonitorSetupPresentation() {
+    func evaluateMonitorSetupPresentation(monitors: [Monitor] = Monitor.current()) {
         guard let bootstrap = AppDelegate.sharedBootstrap,
               let settings = bootstrap.settings,
               let controller = bootstrap.controller
         else { return }
         let shouldPresent = MonitorSetupPresentationPolicy.shouldAutomaticallyPresent(
             status: settings.monitorSetupStatus,
-            monitors: Monitor.current(),
+            monitors: monitors,
             launchOverlayFinished: launchOverlayFinished
         )
-        guard shouldPresent else {
+        guard shouldPresent, !welcomeWindowController.isVisible else {
             if settings.monitorSetupStatus != .notPresented {
                 stopMonitorSetupPresentationObservation()
             }
@@ -307,7 +303,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func stopMonitorSetupPresentationObservation() {
+    func stopMonitorSetupPresentationObservation() {
         monitorSetupEvaluationTask?.cancel()
         monitorSetupEvaluationTask = nil
         if let monitorSetupScreenObserver {
@@ -363,16 +359,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         return action
     }
 
-    private func presentInfoAlert(title: String, message: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: String(localized: "OK"))
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        _ = alert.runModal()
-    }
-
     private func confirmQuitWithoutSavingClipboardHistory(_ error: Error) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -388,21 +374,105 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate {
+    private func presentInfoAlert(title: String, message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: String(localized: "OK"))
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        _ = alert.runModal()
+    }
+
+    private func beginLaunchPresentation(runtimeState: RuntimeStateStore, controller: WMController) {
+        startMonitorSetupPresentationObservation()
+        let overlay = LaunchOverlayController()
+        launchOverlayController = overlay
+        overlay.play(
+            runtimeState: runtimeState,
+            animationsEnabled: controller.motionPolicy.animationsEnabled
+        ) { [weak self] in
+            guard let self else { return }
+            launchOverlayController = nil
+            launchOverlayDidFinish(runtimeState: runtimeState, controller: controller)
+        }
+    }
+
+    private func observeConfigNotices(_ settings: SettingsStore, controller: WMController) {
+        settings.onConfigNoticeChanged = { [weak self, weak controller] in
+            controller?.refreshDiagnosticsIssues()
+            self?.refreshConfigNotice()
+        }
+        settings.onConfigScriptNoticeChanged = { [weak self] in self?.refreshConfigNotice() }
+    }
+
+    private func refreshConfigNotice() {
+        guard launchOverlayFinished else { return }
+        settingsConfigNoticeController?.refresh()
+    }
+
+    func launchOverlayDidFinish(runtimeState: RuntimeStateStore, controller: WMController) {
+        launchOverlayFinished = true
+        settingsConfigNoticeController?.refresh()
+        presentWelcomeIfNeeded(runtimeState: runtimeState, controller: controller)
+    }
+
+    private func presentWelcomeIfNeeded(runtimeState: RuntimeStateStore, controller: WMController) {
+        guard !runtimeState.welcomePresented else {
+            scheduleMonitorSetupEvaluation()
+            return
+        }
+        presentWelcome(settings: controller.settings, controller: controller, reason: .firstRun)
+        runtimeState.welcomePresented = true
+    }
+
+    func presentWelcome(settings: SettingsStore, controller: WMController, reason: WelcomeReason) {
+        monitorSetupEvaluationTask?.cancel()
+        monitorSetupEvaluationTask = nil
+        welcomeWindowController.show(settings: settings, controller: controller, reason: reason) { [weak self] in
+            self?.scheduleMonitorSetupEvaluation()
+        }
+    }
+
+    private func startSystemPreferenceObservation(_ controller: WMController) {
+        controller.motionPolicy.systemReducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        _ = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak controller] _ in
+            Task { @MainActor [weak controller] in
+                controller?.motionPolicy.systemReducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            }
+        }
+        for name in [
+            Notification.Name("NSWorkspaceIconAppearanceConfigurationDidChangeNotification"),
+            Notification.Name("NSWorkspaceMenuBarAppearanceDidChangeNotification")
+        ] {
+            _ = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak controller] _ in
+                Task { @MainActor [weak controller] in
+                    guard let controller else { return }
+                    LauncherIconStore.shared.clear()
+                    controller.workspaceBarManager.refreshShellIcons()
+                }
+            }
+        }
+    }
+
     public func applicationShouldTerminate(_ application: NSApplication) -> NSApplication.TerminateReply {
         guard let controller = AppDelegate.sharedBootstrap?.controller else { return .terminateNow }
         return deferTermination(
             stop: { completion in
                 Task { @MainActor in
-                    do {
-                        try await controller.clipboardHistoryService.flushForQuit()
-                    } catch {
-                        if !self.confirmQuitWithoutSavingClipboardHistory(error) {
-                            controller.clipboardHistoryService.resumeAfterCanceledQuit()
-                            self.terminationPending = false
-                            application.reply(toApplicationShouldTerminate: false)
-                            return
-                        }
+                    guard await self.prepareShellForQuit(
+                        controller: controller,
+                        confirmDiscard: self.confirmQuitWithoutSavingClipboardHistory
+                    ) else {
+                        self.terminationPending = false
+                        application.reply(toApplicationShouldTerminate: false)
+                        return
                     }
+                    await controller.stopConfigScriptForQuit()
                     controller.serviceLifecycleManager.stopRestoringWindows(forQuit: true, completion: completion)
                 }
             },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -10,6 +10,8 @@ extension WorkspaceNavigationHandler {
         toWorkspaceId targetWorkspaceId: WorkspaceDescriptor.ID
     ) -> Bool {
         guard let controller else { return false }
+        if let moved = moveDwindleWindowsFromBar(tokens, to: targetWorkspaceId, controller: controller) { return moved }
+        if let moved = moveMixedWindowsFromBar(tokens, to: targetWorkspaceId, controller: controller) { return moved }
         let selectedToken = controller.workspaceManager.selectedManagedToken
         var mutations: [StructuralMutation] = []
         for token in tokens {
@@ -29,7 +31,6 @@ extension WorkspaceNavigationHandler {
                 sourceWorkspaceId: first.sourceWorkspaceId,
                 destinationWorkspaceId: targetWorkspaceId,
                 selectedHandle: selected.selectedHandle,
-                movedTokens: mutations.flatMap(\.movedTokens),
                 scrollWorkspaceId: mutations.lazy.compactMap(\.scrollWorkspaceId).first
             ),
             focusPolicy: followsMove ? .configured : .retainCurrent,

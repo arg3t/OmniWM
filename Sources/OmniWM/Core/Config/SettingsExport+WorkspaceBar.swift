@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -7,18 +7,27 @@ extension SettingsExport {
     struct WorkspaceBar: Codable, Equatable {
         var enabled: Bool
         var hoverPreviewsEnabled: Bool
+        var notificationBadges: WorkspaceBarNotificationBadgeMode
+        var notificationBadgeRefreshIntervalSeconds: Double
         var showLabels: Bool
         var showFloatingWindows: Bool
         var windowLevel: WorkspaceBarWindowLevel
         var position: WorkspaceBarPosition
         var notchMode: WorkspaceBarNotchMode
         var notchActiveZoneWidth: Double
+        var fullWidth: Bool = false
+        var fullWidthNotchMode: WorkspaceBarFullWidthNotchMode = .rightOfNotch
+        var fullWidthIgnoresDock = false
         var systemStatsButton: Bool
         var deduplicateAppIcons: Bool
         var hideEmptyWorkspaces: Bool
         var excludedBundleIDs: [String]
         var iconOverrides: [String: String]
         var reserveLayoutSpace: Bool
+        var autoHide: Bool = false
+        var edgeReveal = true
+        var autoHideRevealDelayMilliseconds: Double = 0
+        var autoHideHideDelayMilliseconds: Double = 0
         var revealModifier: WorkspaceBarRevealModifier
         var revealHoldMilliseconds: Double
         var hideInNativeFullscreen: Bool
@@ -41,34 +50,47 @@ extension SettingsExport.WorkspaceBar {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = Self.defaults()
         enabled = try container.decode(Bool.self, forKey: .enabled)
-        hoverPreviewsEnabled = try container.decodeIfPresent(Bool.self, forKey: .hoverPreviewsEnabled)
-            ?? defaults.hoverPreviewsEnabled
+        hoverPreviewsEnabled = try container.decode(.hoverPreviewsEnabled, or: defaults.hoverPreviewsEnabled)
+        notificationBadges = try container.decode(.notificationBadges, or: defaults.notificationBadges)
+        notificationBadgeRefreshIntervalSeconds = try container.decode(
+            .notificationBadgeRefreshIntervalSeconds,
+            or: defaults.notificationBadgeRefreshIntervalSeconds
+        )
         showLabels = try container.decode(Bool.self, forKey: .showLabels)
         showFloatingWindows = try container.decode(Bool.self, forKey: .showFloatingWindows)
         windowLevel = try container.decode(WorkspaceBarWindowLevel.self, forKey: .windowLevel)
         position = try container.decode(WorkspaceBarPosition.self, forKey: .position)
         notchMode = try container.decode(WorkspaceBarNotchMode.self, forKey: .notchMode)
         notchActiveZoneWidth = try container.decode(Double.self, forKey: .notchActiveZoneWidth)
+        fullWidth = try container.decode(.fullWidth, or: defaults.fullWidth)
+        fullWidthNotchMode = try container.decode(.fullWidthNotchMode, or: defaults.fullWidthNotchMode)
+        fullWidthIgnoresDock = try container.decode(.fullWidthIgnoresDock, or: defaults.fullWidthIgnoresDock)
         systemStatsButton = try container.decode(Bool.self, forKey: .systemStatsButton)
         deduplicateAppIcons = try container.decode(Bool.self, forKey: .deduplicateAppIcons)
         hideEmptyWorkspaces = try container.decode(Bool.self, forKey: .hideEmptyWorkspaces)
         excludedBundleIDs = try container.decode([String].self, forKey: .excludedBundleIDs)
         iconOverrides = try container.decode([String: String].self, forKey: .iconOverrides)
         reserveLayoutSpace = try container.decode(Bool.self, forKey: .reserveLayoutSpace)
+        autoHide = try container.decode(.autoHide, or: defaults.autoHide)
+        edgeReveal = try container.decode(.edgeReveal, or: defaults.edgeReveal)
+        autoHideRevealDelayMilliseconds = try container.decode(
+            .autoHideRevealDelayMilliseconds,
+            or: defaults.autoHideRevealDelayMilliseconds
+        )
+        autoHideHideDelayMilliseconds = try container.decode(
+            .autoHideHideDelayMilliseconds,
+            or: defaults.autoHideHideDelayMilliseconds
+        )
         revealModifier = try container.decode(WorkspaceBarRevealModifier.self, forKey: .revealModifier)
         revealHoldMilliseconds = try container.decode(Double.self, forKey: .revealHoldMilliseconds)
         hideInNativeFullscreen = try container.decode(Bool.self, forKey: .hideInNativeFullscreen)
         height = try container.decode(Double.self, forKey: .height)
         backgroundOpacity = try container.decode(Double.self, forKey: .backgroundOpacity)
         inactiveIconOpacity = try container.decodeIfPresent(Double.self, forKey: .inactiveIconOpacity)
-        transparentBackground = try container.decodeIfPresent(Bool.self, forKey: .transparentBackground)
-            ?? defaults.transparentBackground
-        solidBlackBackground = try container.decodeIfPresent(Bool.self, forKey: .solidBlackBackground)
-            ?? defaults.solidBlackBackground
-        showItemBackgrounds = try container.decodeIfPresent(Bool.self, forKey: .showItemBackgrounds)
-            ?? defaults.showItemBackgrounds
-        showAccentHighlights = try container.decodeIfPresent(Bool.self, forKey: .showAccentHighlights)
-            ?? defaults.showAccentHighlights
+        transparentBackground = try container.decode(.transparentBackground, or: defaults.transparentBackground)
+        solidBlackBackground = try container.decode(.solidBlackBackground, or: defaults.solidBlackBackground)
+        showItemBackgrounds = try container.decode(.showItemBackgrounds, or: defaults.showItemBackgrounds)
+        showAccentHighlights = try container.decode(.showAccentHighlights, or: defaults.showAccentHighlights)
         xOffset = try container.decode(Double.self, forKey: .xOffset)
         yOffset = try container.decode(Double.self, forKey: .yOffset)
         accentColor = try container.decodeIfPresent(SettingsColor.self, forKey: .accentColor)
@@ -79,6 +101,8 @@ extension SettingsExport.WorkspaceBar {
         Self(
             enabled: true,
             hoverPreviewsEnabled: true,
+            notificationBadges: .off,
+            notificationBadgeRefreshIntervalSeconds: 5,
             showLabels: true,
             showFloatingWindows: false,
             windowLevel: .popup,
@@ -91,6 +115,7 @@ extension SettingsExport.WorkspaceBar {
             excludedBundleIDs: [],
             iconOverrides: [:],
             reserveLayoutSpace: false,
+            autoHide: false,
             revealModifier: .off,
             revealHoldMilliseconds: 200,
             hideInNativeFullscreen: false,
@@ -169,5 +194,11 @@ extension SettingsExport.WorkspaceBar {
             normalized[candidate.bundleID] = candidate.value
         }
         return normalized
+    }
+}
+
+extension KeyedDecodingContainer {
+    fileprivate func decode<Value: Decodable>(_ key: Key, or fallback: Value) throws -> Value {
+        try decodeIfPresent(Value.self, forKey: key) ?? fallback
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -12,6 +12,7 @@ extension WMEvent {
         case .activeSpaceChanged,
              .appVisibilityInvalidated,
              .floatingGeometryUpdated,
+             .hostedWindowGeometryObserved,
              .floatingStateChanged,
              .focusFallbackRemembered,
              .focusForgotten,
@@ -19,6 +20,7 @@ extension WMEvent {
              .focusRemembered,
              .hiddenApplicationsChanged,
              .windowMinimizedChanged,
+             .windowNativeWithdrawalChanged,
              .hiddenStateChanged,
              .interactionMonitorChanged,
              .layoutOperationPerformed,

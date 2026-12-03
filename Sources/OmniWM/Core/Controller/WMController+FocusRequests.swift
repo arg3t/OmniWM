@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -10,11 +10,18 @@ extension WMController {
         _ token: WindowToken,
         origin: ManagedFocusOrigin = .keyboardOrProgrammatic,
         raisesWindow: Bool = true,
-        defersRetryRaise: Bool = false
+        defersRetryRaise: Bool = false,
+        requiresWorkerRaise: Bool = false
     ) -> ManagedFocusRequest? {
+        let token = workspaceManager.entry(for: token)?.target.hostedMetadata == nil
+            ? token : shellAppWindowManager.activeSheet(for: token) ?? token
         guard let entry = focusableEntry(for: token, origin: origin) else { return nil }
         let handoff = prepareFocusHandoff(for: token)
-        let request = publishManagedFocusRequest(entry, origin: origin, defersRetryRaise: defersRetryRaise)
+        let requiresWorkerRaise = requiresWorkerRaise && !raisesWindow
+        let request = publishManagedFocusRequest(
+            entry, origin: origin, defersRetryRaise: defersRetryRaise,
+            requiresWorkerRaise: requiresWorkerRaise
+        )
 
         let applied = applyManagedFocusRequest(
             request,
@@ -24,18 +31,40 @@ extension WMController {
             raisesWindow: raisesWindow
         )
         settleFocusHandoff(handoff, request: request, applied: applied)
-        if applied, defersRetryRaise,
-           (handoff.preferredSourceToken ?? workspaceManager.renderableFocusToken)?.pid == token.pid
+        if applied,
+           requiresWorkerRaise || (defersRetryRaise
+               && (handoff.preferredSourceToken ?? workspaceManager.renderableFocusToken)?.pid == token.pid)
         {
-            dispatchRetryRaise(for: request, refronting: false)
+            dispatchRetryRaise(
+                for: request,
+                refronting: false,
+                acrossFullscreen: requiresWorkerRaise && defersRetryRaise
+            )
         }
-        if intentLedger.activeManagedRequest(requestId: request.requestId)?.phase == .awaitingConfirmation {
+        guard entry.axRef != nil else { return request }
+        windowFocusOperations.afterSubmittedFocus { [weak self] in
+            guard let self,
+                  intentLedger.activeManagedRequest(requestId: request.requestId)?.phase == .awaitingConfirmation
+            else { return }
             axEventHandler.probeFocusedWindowAfterFronting(
                 expectedToken: request.token,
                 workspaceId: request.workspaceId
             )
         }
         return request
+    }
+
+    func focusWindowAfterLayout(
+        _ token: WindowToken,
+        in workspaceId: WorkspaceDescriptor.ID
+    ) -> LayoutRefreshController.PostLayoutAction {
+        { [weak self] in
+            guard let self,
+                  activeWorkspace()?.id == workspaceId,
+                  workspaceManager.entry(for: token)?.workspaceId == workspaceId
+            else { return }
+            focusWindow(token, raisesWindow: false, requiresWorkerRaise: true)
+        }
     }
 
     private func deferInactiveDwindleGroupFocus(
@@ -126,7 +155,8 @@ extension WMController {
     private func publishManagedFocusRequest(
         _ entry: WindowState,
         origin: ManagedFocusOrigin,
-        defersRetryRaise: Bool
+        defersRetryRaise: Bool,
+        requiresWorkerRaise: Bool
     ) -> ManagedFocusRequest {
         let previousRequestId = intentLedger.activeManagedRequest?.requestId
         let request = intentLedger.beginManagedRequest(
@@ -134,8 +164,8 @@ extension WMController {
             workspaceId: entry.workspaceId,
             origin: origin
         )
-        if defersRetryRaise {
-            intentLedger.enableDeferredRetryRaise(for: request)
+        if defersRetryRaise || requiresWorkerRaise {
+            intentLedger.enableDeferredRetryRaise(for: request, required: requiresWorkerRaise)
         }
         if let previousRequestId {
             scratchpadStacking.abortScratchpadStacking(matching: previousRequestId)

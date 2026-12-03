@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -32,6 +32,9 @@ extension AXEventHandler {
         let removedEntries = allEntries.filter { $0.pid == pid }
         let scratchpadTokens = scratchpadTokens(in: removedEntries, manager: controller.workspaceManager)
         let affectedWorkspaces = controller.workspaceManager.removeWindowsForApp(pid: pid)
+        if controller.layoutRefreshController.steamUpdaterWindow?.token.pid == pid {
+            controller.layoutRefreshController.retireSteamUpdaterWindow()
+        }
         if !removedEntries.isEmpty {
             controller.axEventHandler.noteManagedWindowSubscriptionIdentityChanged()
         }
@@ -104,7 +107,9 @@ extension AXEventHandler {
         }
         for entry in removedEntries {
             controller.mouseEventHandler.discardNativeTitleBarDrag(for: entry.token)
-            controller.axManager.removeWindowState(pid: entry.pid, expectedWindow: entry.axRef)
+            if let axRef = entry.axRef {
+                controller.axManager.removeWindowState(pid: entry.pid, expectedWindow: axRef)
+            }
             if scratchpadTokens.contains(entry.token) {
                 controller.cleanupScratchpadWindowResources(for: entry.token)
             }

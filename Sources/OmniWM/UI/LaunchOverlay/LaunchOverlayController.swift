@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import QuartzCore
@@ -10,7 +10,25 @@ final class LaunchOverlayController {
     private var completion: (() -> Void)?
     private var didFinish = false
 
-    func play(screens: [NSScreen] = NSScreen.screens, completion: @escaping () -> Void) {
+    static func shouldPlay(playedVersion: String?, currentVersion: String, animationsEnabled: Bool) -> Bool {
+        animationsEnabled && playedVersion != currentVersion
+    }
+
+    func play(runtimeState: RuntimeStateStore, animationsEnabled: Bool, completion: @escaping () -> Void) {
+        let version = OmniWMBuildInfo.version
+        let isDue = Self.shouldPlay(
+            playedVersion: runtimeState.launchOverlayPlayedVersion,
+            currentVersion: version,
+            animationsEnabled: animationsEnabled
+        )
+        let screens = isDue ? Array(NSScreen.screens.prefix(1)) : []
+        if !screens.isEmpty {
+            runtimeState.launchOverlayPlayedVersion = version
+        }
+        play(screens: screens, completion: completion)
+    }
+
+    func play(screens: [NSScreen], completion: @escaping () -> Void) {
         self.completion = completion
         guard !screens.isEmpty else {
             finish()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -12,15 +12,15 @@ final class WorkspaceBarFeatureSwitchTests: XCTestCase {
         XCTAssertTrue(export.workspaceBar.hoverPreviewsEnabled)
 
         export.workspaceBar.hoverPreviewsEnabled = false
-        let data = try SettingsTOMLCodec.encode(export)
+        let data = try SettingsLuauDocument.initialSource(export)
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("hoverPreviewsEnabled = false"))
-        XCTAssertFalse(try SettingsTOMLCodec.decode(data).workspaceBar.hoverPreviewsEnabled)
+        XCTAssertFalse(try SettingsLuauFixture.decode(data).workspaceBar.hoverPreviewsEnabled)
 
         let withoutKey = String(decoding: data, as: UTF8.self)
             .split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !$0.contains("hoverPreviewsEnabled") }
             .joined(separator: "\n")
-        XCTAssertTrue(try SettingsTOMLCodec.decode(Data(withoutKey.utf8)).workspaceBar.hoverPreviewsEnabled)
+        XCTAssertTrue(try SettingsLuauFixture.decode(Data(withoutKey.utf8)).workspaceBar.hoverPreviewsEnabled)
     }
 
     @MainActor
@@ -93,6 +93,18 @@ final class WorkspaceBarFeatureSwitchTests: XCTestCase {
         controller.setWorkspaceBarEnabled(false)
         XCTAssertNil(manager.hoverPreview)
         XCTAssertNil(secondPreview)
+    }
+
+    @MainActor
+    func testRepeatedSetupKeepsThePermissionPromptCoordinator() throws {
+        let settings = makeSettingsStore()
+        settings.workspaceBar.enabled = false
+        let controller = WMController(settings: settings)
+        controller.setWorkspaceBarEnabled(false)
+        let prompts = try XCTUnwrap(controller.workspaceBarManager.shellPermissionPrompts)
+
+        controller.setWorkspaceBarEnabled(false)
+        XCTAssertTrue(controller.workspaceBarManager.shellPermissionPrompts === prompts)
     }
 
     @MainActor

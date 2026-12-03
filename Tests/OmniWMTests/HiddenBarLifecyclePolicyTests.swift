@@ -1,10 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 @testable import OmniWM
 import XCTest
 
 final class HiddenBarLifecyclePolicyTests: XCTestCase {
+    @MainActor
+    func testNativeMenuAccessIsHeldUntilLastRevealEndsAndReleasedByCleanupOrDisable() {
+        for terminal in 0 ..< 3 {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let state = RuntimeStateStore(directory: directory, deferSaves: false)
+            let settings = SettingsStore(
+                persistence: SettingsFilePersistence(directory: directory, startWatching: false, deferSaves: false),
+                runtimeState: state,
+                autosaveEnabled: false
+            )
+            let menuBar = FakeMenuBarAutohide()
+            menuBar.preference = true
+            let hold = MenuBarAutohideHold(system: menuBar.system, runtimeState: state)
+            let hiddenBar = HiddenBarController(settings: settings, setMenuAccess: { hold.setMenuAccess($0) })
+            hiddenBar.startReconcealForTests(revealedBundleIDs: ["first", "second"])
+            XCTAssertFalse(menuBar.nativeAutohide)
+            hiddenBar.concealRevealed(["first"])
+            XCTAssertFalse(menuBar.nativeAutohide)
+
+            switch terminal {
+            case 0: hiddenBar.concealRevealed(["second"])
+            case 1: hiddenBar.cleanup()
+            default: hiddenBar.setEnabled(false)
+            }
+
+            XCTAssertTrue(menuBar.nativeAutohide)
+            XCTAssertTrue(hiddenBar.revealedBundleIDs.isEmpty)
+            hiddenBar.cleanup()
+            XCTAssertEqual(menuBar.calls, [false, true])
+        }
+    }
+
+    @MainActor
+    func testFailedNativeMenuAccessDoesNotBeginRevealOrReconcealment() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = SettingsStore(
+            persistence: SettingsFilePersistence(directory: directory, startWatching: false, deferSaves: false),
+            runtimeState: RuntimeStateStore(directory: directory, deferSaves: false),
+            autosaveEnabled: false
+        )
+        var accesses: [Bool] = []
+        let hiddenBar = HiddenBarController(settings: settings, setMenuAccess: {
+            accesses.append($0)
+            return false
+        })
+
+        hiddenBar.startReconcealForTests(revealedBundleIDs: ["first"])
+        XCTAssertTrue(hiddenBar.revealedBundleIDs.isEmpty)
+        hiddenBar.cleanup()
+        XCTAssertEqual(accesses, [true])
+    }
+
     func testRefreshRequiresEnabledAvailableAndConfiguredHiddenApp() {
         XCTAssertFalse(HiddenBarConcealmentPolicy.wantsRefresh(
             enabled: false,
@@ -47,7 +101,7 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
 
         hiddenBar.setup()
 
-        XCTAssertFalse(hiddenBar.observation.hasScreenParametersObserverForTests)
+        XCTAssertFalse(hiddenBar.observation.hasRunningApplicationsObservationForTests)
         XCTAssertFalse(hiddenBar.isItemServiceRunningForTests)
         hiddenBar.cleanup()
     }
@@ -57,57 +111,38 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarToggleServices")
         let hiddenBar = controller.hiddenBarController
         hiddenBar.setup()
-        XCTAssertTrue(hiddenBar.observation.hasScreenParametersObserverForTests)
+        XCTAssertTrue(hiddenBar.observation.hasRunningApplicationsObservationForTests)
         XCTAssertTrue(hiddenBar.isItemServiceRunningForTests)
 
         hiddenBar.setEnabled(false)
-        XCTAssertFalse(hiddenBar.observation.hasScreenParametersObserverForTests)
+        XCTAssertFalse(hiddenBar.observation.hasRunningApplicationsObservationForTests)
         XCTAssertFalse(hiddenBar.isItemServiceRunningForTests)
 
         hiddenBar.setEnabled(true)
-        XCTAssertTrue(hiddenBar.observation.hasScreenParametersObserverForTests)
+        XCTAssertTrue(hiddenBar.observation.hasRunningApplicationsObservationForTests)
         XCTAssertTrue(hiddenBar.isItemServiceRunningForTests)
         hiddenBar.cleanup()
     }
 
     @MainActor
-    func testTopologyRefreshDebouncesScreenChanges() async {
-        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarTopologyDebounce")
+    func testWorkspaceBarOffReleasesServicesAndReenableRestartsThem() {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarWorkspaceBarToggle")
         let hiddenBar = controller.hiddenBarController
-        var refreshes = 0
-        hiddenBar.observation.topologyRefreshSleeper = { _ in await Task.yield() }
-        hiddenBar.observation.onTopologyRefreshForTests = { refreshes += 1 }
-
-        hiddenBar.observation.scheduleTopologyRefresh()
-        hiddenBar.observation.scheduleTopologyRefresh()
-        let didRefresh = await waitUntil { refreshes == 1 }
-
-        XCTAssertTrue(didRefresh)
-        XCTAssertEqual(refreshes, 1)
-        XCTAssertFalse(hiddenBar.observation.hasPendingTopologyRefreshForTests)
-        hiddenBar.cleanup()
-    }
-
-    @MainActor
-    func testCleanupRemovesScreenObserverAndCancelsTopologyRefresh() async {
-        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarTopologyCleanup")
-        let hiddenBar = controller.hiddenBarController
-        var refreshes = 0
-        hiddenBar.observation.topologyRefreshSleeper = { _ in try await Task.sleep(for: .seconds(60)) }
-        hiddenBar.observation.onTopologyRefreshForTests = { refreshes += 1 }
         hiddenBar.setup()
-        XCTAssertTrue(hiddenBar.observation.hasScreenParametersObserverForTests)
+        XCTAssertTrue(hiddenBar.isItemServiceRunningForTests)
 
-        hiddenBar.observation.scheduleTopologyRefresh()
-        XCTAssertTrue(hiddenBar.observation.hasPendingTopologyRefreshForTests)
+        controller.setWorkspaceBarEnabled(false)
+        XCTAssertTrue(controller.settings.hiddenBar.enabled)
+        XCTAssertFalse(controller.settings.effectiveHiddenBarEnabled)
+        XCTAssertFalse(hiddenBar.observation.hasRunningApplicationsObservationForTests)
+        XCTAssertFalse(hiddenBar.isItemServiceRunningForTests)
+
+        controller.setWorkspaceBarEnabled(true)
+        XCTAssertTrue(controller.settings.effectiveHiddenBarEnabled)
+        XCTAssertTrue(hiddenBar.observation.hasRunningApplicationsObservationForTests)
+        XCTAssertTrue(hiddenBar.isItemServiceRunningForTests)
         hiddenBar.cleanup()
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-
-        XCTAssertFalse(hiddenBar.observation.hasScreenParametersObserverForTests)
-        XCTAssertFalse(hiddenBar.observation.hasPendingTopologyRefreshForTests)
-        XCTAssertEqual(refreshes, 0)
+        controller.workspaceBarManager.cleanup()
     }
 
     @MainActor
@@ -117,82 +152,88 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         hiddenBar.setup()
         hiddenBar.performance.begin()
 
-        hiddenBar.observation.enqueueDidBecomeActiveForTests()
+        let observerEvent = hiddenBar.observation.enqueueDidBecomeActiveForTests()
         hiddenBar.cleanup()
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
+        await observerEvent.value
 
         XCTAssertEqual(hiddenBar.performance.end()?.refreshEvents, 0)
     }
 
-    func testLaunchCaptureStaysAllowedDuringAnotherAppsReveal() {
-        let effectiveHidden = HiddenBarConcealmentPolicy.effectiveHiddenBundleIDs(
-            configured: ["revealed", "newly-launched", "concealed"],
-            temporarilyRevealed: ["revealed"],
-            pendingCapture: ["newly-launched"]
-        )
-        let result = HiddenBarAllowlistResolver.resolve(
-            hiddenBundleIDs: effectiveHidden,
-            runningBundleIDs: ["revealed", "concealed", "newly-launched"],
-            protectedBundleIDs: []
-        )
-        XCTAssertTrue(result.allowed.contains("revealed"))
-        XCTAssertTrue(result.allowed.contains("newly-launched"))
-        XCTAssertEqual(result.concealed, ["concealed"])
+    @MainActor
+    func testRunningApplicationsRefreshesCoalesceWhileQueued() async throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarRunningAppsCoalesce")
+        let hiddenBar = controller.hiddenBarController
+        var refreshes = 0
+        hiddenBar.observation.onRunningApplicationsRefreshForTests = { refreshes += 1 }
+
+        let firstRefresh = try XCTUnwrap(hiddenBar.observation.queueRunningApplicationsRefreshForTests())
+        for _ in 0 ..< 2 {
+            XCTAssertNil(hiddenBar.observation.queueRunningApplicationsRefreshForTests())
+        }
+        await firstRefresh.value
+        XCTAssertEqual(refreshes, 1)
+
+        let laterRefresh = try XCTUnwrap(hiddenBar.observation.queueRunningApplicationsRefreshForTests())
+        await laterRefresh.value
+        XCTAssertEqual(refreshes, 2)
+        hiddenBar.cleanup()
     }
 
-    func testOpenMenuDoesNotConsumeRehideTime() {
-        XCTAssertEqual(
-            HiddenBarMenuGuardPolicy.rehideRemaining(
-                remaining: .seconds(5),
-                elapsed: .seconds(2),
-                previousMenuOpen: false,
-                menuOpen: true
-            ),
-            .seconds(5)
-        )
+    @MainActor
+    func testCleanupRejectsQueuedRunningApplicationsObserverEvent() async {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarRunningAppsObserverCleanup")
+        let hiddenBar = controller.hiddenBarController
+        var refreshes = 0
+        hiddenBar.observation.onRunningApplicationsRefreshForTests = { refreshes += 1 }
+        hiddenBar.setup()
+
+        let observerEvent = hiddenBar.observation.enqueueRunningApplicationsChangedForTests()
+        hiddenBar.cleanup()
+        await observerEvent.value
+        XCTAssertEqual(refreshes, 0)
     }
 
-    func testUnknownMenuStateDoesNotConsumeRehideTime() {
-        XCTAssertEqual(
-            HiddenBarMenuGuardPolicy.rehideRemaining(
-                remaining: .seconds(5),
-                elapsed: .seconds(2),
-                previousMenuOpen: false,
-                menuOpen: nil
-            ),
-            .seconds(5)
-        )
+    @MainActor
+    func testCleanupDropsQueuedRunningApplicationsRefreshWithoutBlockingLaterOnes() async throws {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarRunningAppsCleanup")
+        let hiddenBar = controller.hiddenBarController
+        var refreshes = 0
+        hiddenBar.observation.onRunningApplicationsRefreshForTests = { refreshes += 1 }
+        hiddenBar.setup()
+
+        let queuedRefresh = try XCTUnwrap(hiddenBar.observation.queueRunningApplicationsRefreshForTests())
+        hiddenBar.cleanup()
+        await queuedRefresh.value
+        XCTAssertEqual(refreshes, 0)
+
+        hiddenBar.setup()
+        let laterRefresh = expectation(description: "Later running-applications refresh ran")
+        laterRefresh.assertForOverFulfill = false
+        hiddenBar.observation.onRunningApplicationsRefreshForTests = { laterRefresh.fulfill() }
+        let laterObserverEvent = hiddenBar.observation.enqueueRunningApplicationsChangedForTests()
+        await laterObserverEvent.value
+        await fulfillment(of: [laterRefresh], timeout: failureBound)
+        hiddenBar.cleanup()
     }
 
-    func testClosedIntervalsAccumulateUntilRehideExpires() {
-        var remaining = Duration.seconds(5)
-        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
-            remaining: remaining,
-            elapsed: .seconds(2),
-            previousMenuOpen: false,
-            menuOpen: false
-        )
-        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
-            remaining: remaining,
-            elapsed: .seconds(4),
-            previousMenuOpen: false,
-            menuOpen: true
-        )
-        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
-            remaining: remaining,
-            elapsed: .seconds(3),
-            previousMenuOpen: true,
-            menuOpen: false
-        )
-        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
-            remaining: remaining,
-            elapsed: .seconds(3),
-            previousMenuOpen: false,
-            menuOpen: false
-        )
-        XCTAssertEqual(remaining, .zero)
+    func testCountdownIsNotConsumedWithoutAConfirmedClosedInterval() {
+        let cases: [(label: String, elapsed: Duration, previousMenuOpen: Bool?, menuOpen: Bool?)] = [
+            ("open menu", .seconds(2), false, true),
+            ("unknown menu state", .seconds(2), false, nil),
+            ("first closed sample", .seconds(2), nil, false)
+        ]
+        for testCase in cases {
+            XCTAssertEqual(
+                HiddenBarMenuGuardPolicy.rehideRemaining(
+                    remaining: .seconds(5),
+                    elapsed: testCase.elapsed,
+                    previousMenuOpen: testCase.previousMenuOpen,
+                    menuOpen: testCase.menuOpen
+                ),
+                .seconds(5),
+                testCase.label
+            )
+        }
     }
 
     func testNegativeElapsedTimeDoesNotIncreaseCountdown() {
@@ -207,16 +248,36 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         )
     }
 
-    func testFirstClosedSampleStartsCountdownWithFullInterval() {
-        XCTAssertEqual(
-            HiddenBarMenuGuardPolicy.rehideRemaining(
-                remaining: .seconds(5),
-                elapsed: .seconds(2),
-                previousMenuOpen: nil,
-                menuOpen: false
-            ),
-            .seconds(5)
+    func testClosedIntervalsAccumulateUntilRehideExpires() {
+        var remaining = Duration.seconds(5)
+        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
+            remaining: remaining,
+            elapsed: .seconds(2),
+            previousMenuOpen: false,
+            menuOpen: false
         )
+        XCTAssertEqual(remaining, .seconds(3))
+        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
+            remaining: remaining,
+            elapsed: .seconds(4),
+            previousMenuOpen: false,
+            menuOpen: true
+        )
+        XCTAssertEqual(remaining, .seconds(3))
+        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
+            remaining: remaining,
+            elapsed: .seconds(3),
+            previousMenuOpen: true,
+            menuOpen: false
+        )
+        XCTAssertEqual(remaining, .seconds(3))
+        remaining = HiddenBarMenuGuardPolicy.rehideRemaining(
+            remaining: remaining,
+            elapsed: .seconds(3),
+            previousMenuOpen: false,
+            menuOpen: false
+        )
+        XCTAssertEqual(remaining, .zero)
     }
 
     func testMenuGuardPollingBacksOffAndCaps() {
@@ -244,7 +305,6 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         hiddenBar.reconcealment.menuGuardNow = { now }
         hiddenBar.reconcealment.menuGuardSleeper = { delay in
             now = now.advanced(by: delay)
-            await Task.yield()
         }
         hiddenBar.reconcealment.menuOpenProviderForTests = { _ in nil }
         hiddenBar.performance.begin()
@@ -260,6 +320,46 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testReconcealmentWaitsForNativePanelToClose() async {
+        let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarNativePanelGuard")
+        let hiddenBar = controller.hiddenBarController
+        addTeardownBlock { [weak hiddenBar] in
+            XCTAssertNil(hiddenBar)
+        }
+        controller.settings.hiddenBar.rehideIntervalSeconds = 5
+        let startedAt = ContinuousClock().now
+        var now = startedAt
+        var panelOpen = true
+        let menuBar = CGRect(x: 0, y: 0, width: 2560, height: 24)
+        let panel = HiddenBarMenuGuard.WindowInfo(
+            layer: Int(CGWindowLevelForKey(.statusWindow)), ownerPID: 500, title: nil,
+            bounds: CGRect(x: 2150, y: 24, width: 280, height: 180)
+        )
+        hiddenBar.reconcealment.menuGuardNow = { now }
+        hiddenBar.reconcealment.menuGuardSleeper = { [weak hiddenBar] delay in
+            now = now.advanced(by: delay)
+            if startedAt.duration(to: now) >= .seconds(8), panelOpen {
+                XCTAssertEqual(hiddenBar?.temporarilyRevealedBundleIDsForTests.isEmpty, false)
+                panelOpen = false
+            }
+        }
+        hiddenBar.reconcealment.menuOpenProviderForTests = { _ in
+            HiddenBarMenuGuard.isMenuOpen(
+                windows: panelOpen ? [panel] : [], menuOwnerPIDs: [500], menuBarFrames: [menuBar]
+            )
+        }
+        hiddenBar.performance.begin()
+        hiddenBar.startReconcealForTests(revealedBundleIDs: ["com.omniwm.native-panel"])
+        await driveReconcealTask(hiddenBar)
+
+        XCTAssertFalse(panelOpen)
+        XCTAssertGreaterThanOrEqual(startedAt.duration(to: now), .seconds(13))
+        XCTAssertEqual(hiddenBar.performance.end()?.terminalReason, .concealed)
+        XCTAssertTrue(hiddenBar.temporarilyRevealedBundleIDsForTests.isEmpty)
+        hiddenBar.cleanup()
+    }
+
+    @MainActor
     func testDefinitelyOpenMenuUsesWatchdogInsteadOfUnknownBound() async {
         let controller = WindowAdmissionTestSupport.controller(prefix: "HiddenBarWatchdog")
         let hiddenBar = controller.hiddenBarController
@@ -267,22 +367,16 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         hiddenBar.reconcealment.menuGuardNow = { now }
         hiddenBar.reconcealment.menuGuardSleeper = { delay in
             now = now.advanced(by: delay)
-            await Task.yield()
         }
-        hiddenBar.reconcealment.menuOpenProviderForTests = { _ in true }
+        hiddenBar.reconcealment.menuOpenProviderForTests = { [weak hiddenBar] _ in
+            XCTAssertNil(hiddenBar?.performance.snapshot()?.terminalReason)
+            return true
+        }
         hiddenBar.performance.begin()
 
         hiddenBar.startReconcealForTests(revealedBundleIDs: ["com.omniwm.open"])
         await driveReconcealTask(hiddenBar)
 
-        let terminalSnapshot = hiddenBar.performance.snapshot()
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-        XCTAssertEqual(
-            hiddenBar.performance.snapshot()?.menuGuardQueries,
-            terminalSnapshot?.menuGuardQueries
-        )
         let snapshot = hiddenBar.performance.end()
         XCTAssertGreaterThan(snapshot?.menuGuardQueries ?? 0, 3)
         XCTAssertEqual(snapshot?.terminalReason, .watchdog)
@@ -307,8 +401,8 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
 
     func testActivationContextRequiresConfigurationRevealAndExactPID() {
         let candidates = [
-            MenuBarAppCandidate(bundleID: "target", pid: 42, name: "Target"),
-            MenuBarAppCandidate(bundleID: "target", pid: 43, name: "Replacement")
+            MenuBarAppCandidate(bundleID: "target", pid: 42),
+            MenuBarAppCandidate(bundleID: "target", pid: 43)
         ]
         XCTAssertTrue(HiddenBarActivationPolicy.activationContextIsValid(
             bundleID: "target",
@@ -340,295 +434,15 @@ final class HiddenBarLifecyclePolicyTests: XCTestCase {
         ))
     }
 
-    func testAppliedConfigReportsWhetherTargetRemainsConcealed() {
-        let config = HiddenBarAppliedConfig(
-            allowed: ["visible"],
-            concealed: ["hidden"],
-            at: .now
-        )
-        XCTAssertTrue(AssessmentModeHider.appliedConfig(config, conceals: "hidden"))
-        XCTAssertFalse(AssessmentModeHider.appliedConfig(config, conceals: "visible"))
-        XCTAssertFalse(AssessmentModeHider.appliedConfig(nil, conceals: "hidden"))
-    }
-
     @MainActor
     private func driveReconcealTask(_ hiddenBar: HiddenBarController) async {
-        for _ in 0 ..< 256 {
-            if hiddenBar.performance.snapshot()?.terminalReason != nil {
-                return
-            }
-            await Task.yield()
+        guard let reconcealTask = hiddenBar.reconcealment.task else {
+            return XCTFail("Reconceal task was not scheduled")
         }
-        XCTFail("Reconceal task did not reach a terminal state")
-    }
-
-    @MainActor
-    func testDroppingAssertionInvalidatesActivationGeneration() {
-        let hider = AssessmentModeHider()
-        let generation = hider.activationGeneration
-
-        hider.drop()
-
-        XCTAssertEqual(hider.activationGeneration, generation + 1)
-    }
-
-    @MainActor
-    func testSynchronousActivationFailureRetriesUntilSuccess() async {
-        var attempts = 0
-        let handle = UnsafeMutableRawPointer(bitPattern: 1)!
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, _ in
-                attempts += 1
-                return attempts == 3 ? handle : nil
-            },
-            invalidationHandler: { _ in }
+        await reconcealTask.value
+        XCTAssertNotNil(
+            hiddenBar.performance.snapshot()?.terminalReason,
+            "Reconceal task did not reach a terminal state"
         )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertFalse(hider.apply(
-            hiddenBundleIDs: ["com.example.hidden"],
-            runningBundleIDs: ["com.example.hidden"]
-        ))
-        let didConceal = await waitUntil { hider.isConcealing }
-        XCTAssertTrue(didConceal)
-        XCTAssertEqual(attempts, 3)
-        XCTAssertFalse(hider.hasPendingRetryForTests)
-        hider.drop()
-    }
-
-    @MainActor
-    func testSynchronousActivationRetriesAreBounded() async {
-        var attempts = 0
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, _ in
-                attempts += 1
-                return nil
-            },
-            invalidationHandler: { _ in }
-        )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertFalse(hider.apply(
-            hiddenBundleIDs: ["com.example.hidden"],
-            runningBundleIDs: ["com.example.hidden"]
-        ))
-        let didExhaustRetries = await waitUntil { !hider.hasPendingRetryForTests }
-        XCTAssertTrue(didExhaustRetries)
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-        XCTAssertEqual(attempts, 4)
-        hider.drop()
-    }
-
-    @MainActor
-    func testIdenticalRefreshesDoNotResetActivationRetryBudget() async {
-        var attempts = 0
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, _ in
-                attempts += 1
-                return nil
-            },
-            invalidationHandler: { _ in }
-        )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertFalse(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-        for _ in 0 ..< 16 {
-            XCTAssertFalse(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-            await Task.yield()
-        }
-        let didExhaustRetries = await waitUntil { !hider.hasPendingRetryForTests }
-        XCTAssertTrue(didExhaustRetries)
-
-        for _ in 0 ..< 8 {
-            XCTAssertFalse(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-            await Task.yield()
-        }
-
-        XCTAssertEqual(attempts, 4)
-        hider.drop()
-    }
-
-    @MainActor
-    func testAsynchronousActivationFailureRetriesCurrentDesiredConfig() async {
-        var attempts = 0
-        var failures: [() -> Void] = []
-        var invalidated: [Int] = []
-        let firstHandle = UnsafeMutableRawPointer(bitPattern: 1)!
-        let secondHandle = UnsafeMutableRawPointer(bitPattern: 2)!
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, onFailure in
-                attempts += 1
-                failures.append(onFailure)
-                return attempts == 1 ? firstHandle : secondHandle
-            },
-            invalidationHandler: { invalidated.append(Int(bitPattern: $0)) }
-        )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertTrue(hider.apply(
-            hiddenBundleIDs: ["com.example.hidden"],
-            runningBundleIDs: ["com.example.hidden"]
-        ))
-        failures[0]()
-        let didRetry = await waitUntil { attempts == 2 && hider.isConcealing }
-        XCTAssertTrue(didRetry)
-        XCTAssertEqual(invalidated, [1])
-        XCTAssertFalse(hider.hasPendingRetryForTests)
-        hider.drop()
-    }
-
-    @MainActor
-    func testFailedReplacementCallbackCannotInvalidateNewerHandle() async {
-        var attempts = 0
-        var failures: [() -> Void] = []
-        var invalidated: [Int] = []
-        let firstHandle = UnsafeMutableRawPointer(bitPattern: 1)!
-        let newestHandle = UnsafeMutableRawPointer(bitPattern: 3)!
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, onFailure in
-                attempts += 1
-                failures.append(onFailure)
-                switch attempts {
-                case 1:
-                    return firstHandle
-                case 2:
-                    return nil
-                default:
-                    return newestHandle
-                }
-            },
-            invalidationHandler: { invalidated.append(Int(bitPattern: $0)) }
-        )
-        hider.retrySleeper = { _ in try await Task.sleep(for: .seconds(60)) }
-
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["b"], runningBundleIDs: ["b"]))
-        XCTAssertTrue(hider.isConcealing)
-
-        failures[0]()
-        let didHonorOldHandleFailure = await waitUntil { !hider.isConcealing }
-        XCTAssertTrue(didHonorOldHandleFailure)
-        XCTAssertEqual(invalidated, [1])
-
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["c"], runningBundleIDs: ["c"]))
-        XCTAssertTrue(hider.conceals("c"))
-        failures[1]()
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-
-        XCTAssertTrue(hider.isConcealing)
-        XCTAssertTrue(hider.conceals("c"))
-        XCTAssertEqual(invalidated, [1])
-        hider.drop()
-    }
-
-    @MainActor
-    func testOldHandleFailureCannotRestartExhaustedReplacementRetries() async {
-        var attemptsByBundleID: [String: Int] = [:]
-        var oldHandleFailure: (() -> Void)?
-        let oldHandle = UnsafeMutableRawPointer(bitPattern: 1)!
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, onFailure in
-                let bundleID = attemptsByBundleID["a"] == nil ? "a" : "b"
-                attemptsByBundleID[bundleID, default: 0] += 1
-                if bundleID == "a" {
-                    oldHandleFailure = onFailure
-                    return oldHandle
-                }
-                return nil
-            },
-            invalidationHandler: { _ in }
-        )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["b"], runningBundleIDs: ["b"]))
-        let didExhaustReplacementRetries = await waitUntil {
-            attemptsByBundleID["b"] == 4 && !hider.hasPendingRetryForTests
-        }
-        XCTAssertTrue(didExhaustReplacementRetries)
-        XCTAssertTrue(hider.isConcealing)
-
-        oldHandleFailure?()
-        let didRemoveOldHandle = await waitUntil { !hider.isConcealing }
-        XCTAssertTrue(didRemoveOldHandle)
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-        XCTAssertEqual(attemptsByBundleID["b"], 4)
-        XCTAssertFalse(hider.hasPendingRetryForTests)
-
-        XCTAssertFalse(hider.apply(hiddenBundleIDs: ["b"], runningBundleIDs: ["b"]))
-        XCTAssertEqual(attemptsByBundleID["b"], 4)
-        hider.drop()
-    }
-
-    @MainActor
-    func testAntiFlapDeferralEventuallyAppliesDesiredConfig() async {
-        var attempts = 0
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, _ in
-                attempts += 1
-                return UnsafeMutableRawPointer(bitPattern: attempts)!
-            },
-            invalidationHandler: { _ in }
-        )
-        hider.retrySleeper = { _ in await Task.yield() }
-
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["b"], runningBundleIDs: ["b"]))
-        XCTAssertTrue(hider.apply(hiddenBundleIDs: ["a"], runningBundleIDs: ["a"]))
-        XCTAssertTrue(hider.hasPendingRetryForTests)
-        let didApplyDeferredConfig = await waitUntil { hider.conceals("a") }
-        XCTAssertTrue(didApplyDeferredConfig)
-        XCTAssertEqual(attempts, 3)
-        hider.drop()
-    }
-
-    @MainActor
-    func testDropCancelsPendingActivationRetry() async {
-        var attempts = 0
-        let hider = AssessmentModeHider(
-            availabilityProvider: { true },
-            activationHandler: { _, _, _ in
-                attempts += 1
-                return nil
-            },
-            invalidationHandler: { _ in }
-        )
-        hider.retrySleeper = { _ in try await Task.sleep(for: .seconds(60)) }
-
-        XCTAssertFalse(hider.apply(
-            hiddenBundleIDs: ["com.example.hidden"],
-            runningBundleIDs: ["com.example.hidden"]
-        ))
-        XCTAssertTrue(hider.hasPendingRetryForTests)
-        hider.drop()
-        for _ in 0 ..< 8 {
-            await Task.yield()
-        }
-        XCTAssertEqual(attempts, 1)
-        XCTAssertFalse(hider.hasPendingRetryForTests)
-    }
-
-    @MainActor
-    private func waitUntil(_ predicate: () -> Bool) async -> Bool {
-        for _ in 0 ..< 128 {
-            if predicate() {
-                return true
-            }
-            await Task.yield()
-        }
-        return false
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -45,7 +45,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
                 orientation: .horizontal
             )
         )
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
     func testSetContainerPrimarySpanBelowMinSettlesAtMin() {
@@ -71,7 +71,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
             state: &state
         )
 
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
     func testTabbedFixedPrimarySpanUsesOuterContainerPixels() throws {
@@ -125,8 +125,8 @@ final class NiriColumnMinWidthTests: XCTestCase {
         )
 
         XCTAssertEqual(column.width, .fixed(500))
-        XCTAssertEqual(column.cachedWidth, 500, accuracy: 0.001)
-        XCTAssertEqual(frame.width, 470, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 500)
+        XCTAssertEqual(frame.width, 470)
     }
 
     func testTabbedFixedPrimarySpanPresetsCycleByOuterContainerPixels() {
@@ -154,7 +154,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
         )
 
         XCTAssertEqual(column.width, .fixed(520))
-        XCTAssertEqual(column.cachedWidth, 520, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 520)
         XCTAssertEqual(column.presetWidthIdx, 1)
     }
 
@@ -197,8 +197,8 @@ final class NiriColumnMinWidthTests: XCTestCase {
             )[token]
         )
 
-        XCTAssertEqual(column.cachedWidth, 430, accuracy: 0.001)
-        XCTAssertEqual(frame.width, 400, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 430)
+        XCTAssertEqual(frame.width, 400)
 
         engine.setContainerPrimarySpan(
             column,
@@ -222,8 +222,8 @@ final class NiriColumnMinWidthTests: XCTestCase {
             )[token]
         )
 
-        XCTAssertEqual(column.cachedWidth, 630, accuracy: 0.001)
-        XCTAssertEqual(frame.width, 600, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 630)
+        XCTAssertEqual(frame.width, 600)
     }
 
     func testEnteringTabbedModeReclampsCachedOuterWidth() {
@@ -248,7 +248,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(column.cachedWidth, 430, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 430)
     }
 
     func testTabbedConstraintArrivalReclampsOuterWidth() {
@@ -264,7 +264,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
             motion: .enabled
         )
 
-        XCTAssertEqual(column.cachedWidth, 630, accuracy: 0.001)
+        XCTAssertEqual(column.settledWidth, 630)
     }
 
     func testOversizedMinWidthIsKeptBeyondWorkArea() {
@@ -278,7 +278,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
 
         column.resolveAndCacheWidth(workingAreaWidth: workingFrame.width, gaps: gaps)
 
-        XCTAssertEqual(column.cachedWidth, 2000, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 2000)
     }
 
     func testToggleFullWidthRestoreRespectsMin() {
@@ -315,10 +315,10 @@ final class NiriColumnMinWidthTests: XCTestCase {
             ),
             state: &state
         )
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
-    func testConstraintArrivalRetargetsActiveAnimationWithoutSnapping() {
+    func testConstraintArrivalRetargetsActiveAnimationWithoutSnapping() throws {
         let (engine, workspaceId, token, column) = makeSingleWindowEngine()
         column.resolveAndCacheWidth(workingAreaWidth: workingFrame.width, gaps: gaps)
         let widthBeforeConstraint = column.cachedWidth
@@ -340,16 +340,18 @@ final class NiriColumnMinWidthTests: XCTestCase {
         )
 
         XCTAssertEqual(column.targetWidth, 800)
-        XCTAssertEqual(column.cachedWidth, widthBeforeConstraint, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, widthBeforeConstraint)
 
-        _ = column.tickWidthAnimation(at: CACurrentMediaTime() + 30)
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        let spring = try XCTUnwrap(column.widthAnimation)
+        _ = column.tickWidthAnimation(at: (spring.startTime + spring.duration).nextUp)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
-    func testConstraintArrivalWithoutAnimationReclampsImmediately() {
+    func testConstraintArrivalGrowsTheColumnWithAnAnimationWhileMotionIsOn() throws {
         let (engine, workspaceId, token, column) = makeSingleWindowEngine()
         column.resolveAndCacheWidth(workingAreaWidth: workingFrame.width, gaps: gaps)
-        XCTAssertLessThan(column.cachedWidth, 800)
+        let widthBeforeConstraint = column.cachedWidth
+        XCTAssertLessThan(widthBeforeConstraint, 800)
 
         engine.updateWindowConstraints(
             for: token,
@@ -358,8 +360,28 @@ final class NiriColumnMinWidthTests: XCTestCase {
             motion: .enabled
         )
 
+        XCTAssertEqual(column.targetWidth, 800)
+        XCTAssertEqual(column.cachedWidth, widthBeforeConstraint)
+
+        let spring = try XCTUnwrap(column.widthAnimation)
+        _ = column.tickWidthAnimation(at: (spring.startTime + spring.duration).nextUp)
+        XCTAssertEqual(column.cachedWidth, 800)
+    }
+
+    func testConstraintArrivalWithMotionOffReclampsImmediately() {
+        let (engine, workspaceId, token, column) = makeSingleWindowEngine()
+        column.resolveAndCacheWidth(workingAreaWidth: workingFrame.width, gaps: gaps)
+        XCTAssertLessThan(column.cachedWidth, 800)
+
+        engine.updateWindowConstraints(
+            for: token,
+            constraints: minConstraints(width: 800),
+            in: workspaceId,
+            motion: .disabled
+        )
+
         XCTAssertNil(column.targetWidth)
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
     func testConstraintArrivalWithAnimationsDisabledSnapsActiveAnimation() {
@@ -383,7 +405,7 @@ final class NiriColumnMinWidthTests: XCTestCase {
 
         XCTAssertNil(column.targetWidth)
         XCTAssertNil(column.widthAnimation)
-        XCTAssertEqual(column.cachedWidth, 800, accuracy: 0.001)
+        XCTAssertEqual(column.cachedWidth, 800)
     }
 
     func testTickFloorPreventsUndershootBelowMinClampedTarget() {
@@ -427,6 +449,6 @@ final class NiriColumnMinWidthTests: XCTestCase {
             motion: .enabled
         )
 
-        XCTAssertEqual(column.cachedHeight, 700, accuracy: 0.001)
+        XCTAssertEqual(column.cachedHeight, 700)
     }
 }

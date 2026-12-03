@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -11,6 +11,7 @@ extension AXEventHandler {
         identity: AXManagedWindowIdentity,
         windowId: UInt32,
         candidate: ManagedReplacementCandidateFacts,
+        readOnlyAdmissionFrame: CGRect? = nil,
         admissionHints: ManagedWindowAdmissionHints? = nil,
         sizeConstraints: WindowSizeConstraints? = nil
     ) -> Bool {
@@ -23,7 +24,8 @@ extension AXEventHandler {
             bundleId: bundleId,
             workspaceId: match.workspaceId,
             mode: mode,
-            facts: facts
+            facts: facts,
+            readOnlyAdmissionFrame: readOnlyAdmissionFrame
         )
         let rebindResult = rekeyManagedWindowIdentity(
             from: match.token,
@@ -112,6 +114,16 @@ extension AXEventHandler {
         guard result.isHandled else {
             return result
         }
+        if case .pending = result,
+           destroy.candidate.evidence == .windowClosed,
+           let state = admissionRetryStateByWindowId[create.candidate.windowId],
+           case let .identityRebind(oldWindow, newWindow, _, _, _, _) = state.trigger,
+           oldWindow.token == destroy.candidate.token,
+           newWindow.token == create.candidate.token
+        {
+            admissionRetryStateByWindowId[create.candidate.windowId]?.identityRebindSource?.closedToken =
+                destroy.candidate.token
+        }
         completeDelayedFocusedManagedAdmission(create)
         return result
     }
@@ -196,6 +208,7 @@ extension AXEventHandler {
             axRef: create.axRef,
             managedReplacementMetadata: create.replacementMetadata,
             admissionHints: create.admissionHints,
+            minimizedAttribute: create.isMinimized,
             preparedSubscriptionRetainContribution: 1,
             focusedAdmissionContinuation: focusedAdmissionContinuation
         )
@@ -304,6 +317,12 @@ extension AXEventHandler {
     func finishManagedReplacementEnqueue(
         _ burst: PendingManagedReplacementBurst, key: ManagedReplacementKey, resetExistingDeadline: Bool
     ) {
+        if let controller,
+           let token = controller.workspaceManager.borderFocusToken,
+           burst.destroys.contains(where: { $0.candidate.token == token && $0.candidate.evidence == .windowClosed })
+        {
+            controller.surfaceReconciler.noteBorderChanged()
+        }
         let policy = burst.policy
         recordManagedReplacementTrace(
             key: key,

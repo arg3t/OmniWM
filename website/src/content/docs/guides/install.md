@@ -10,6 +10,7 @@ sidebar:
 - macOS 26+ (Tahoe) on Apple Silicon
 - Accessibility and Input Monitoring permissions (required at launch)
 - Screen Recording permission for Overview thumbnails, rendered wallpaper previews, drag previews, and captured Hidden Bar glyphs (optional)
+- Full Disk Access permission for Hidden Bar concealment and the OmniShell Notifications widget (optional); notification replies and dismissal also use Accessibility
 - `Displays have separate Spaces` **ON** (the macOS default; OmniWM pauses window management until it is enabled)
 
 ## Homebrew
@@ -25,6 +26,8 @@ This installs `OmniWM.app` and puts `omniwmctl` on your `PATH`. Then finish with
 ### Upgrading
 
 Quit OmniWM first, then run `brew upgrade omniwm` and relaunch it. Homebrew replaces the app bundle underneath a running OmniWM.
+
+**Moving to Luau settings.** The first time a build that uses Luau starts, it converts `~/.config/omniwm/settings.toml` to `settings.luau` and the OmniShell file `shell/shell.toml` to `shell/shell.luau`, unless the Luau file already exists. Your TOML files stay untouched on disk and are no longer read. A notice lists anything that didn't carry over, such as retired settings. If a file can't be converted, OmniWM uses defaults for that launch without saving them and tries again at the next launch. Styles you installed earlier keep their old TOML files, which these builds can't read. Update them from **Settings > Styles & Widgets**. Custom styles, themes and widgets aren't converted; the notice names them.
 
 ### Migrating from the project tap
 
@@ -50,16 +53,14 @@ nix profile install nixpkgs#omniwm
 
 With nix-darwin or Home Manager, add `pkgs.omniwm` to `environment.systemPackages` or `home.packages`.
 
-For a declarative setup, enable the Home Manager module. It installs the package, runs OmniWM as a launchd agent, and writes `~/.config/omniwm/settings.toml` from an attribute set or a tracked TOML file:
+With Home Manager, enable the package and agent using `programs.omniwm.enable`. The upstream module currently targets `omniwm/settings.toml` when you use its `settings` option. For a build using Luau, leave that option unset and supply the Luau file directly:
 
 ```nix
-programs.omniwm = {
-  enable = true;
-  settings = ./omniwm-settings.toml;
-};
+programs.omniwm.enable = true;
+xdg.configFile."omniwm/settings.luau".source = ./omniwm-settings.luau;
 ```
 
-Treat the declared TOML file or attribute set as authoritative: edit it and run Home Manager switch to apply changes. OmniWM preserves settings symlinks, so settings backed by a read-only Nix-store file cannot be saved from the GUI.
+Edit the tracked file and run `home-manager switch` to apply changes. A file linked to the read-only Nix store can be read by OmniWM, but the Settings window cannot save edits there. Keep a writable config file if you want to use the window for editing.
 
 Home Manager enables a launchd agent with KeepAlive by default. To launch and quit OmniWM manually instead, set `programs.omniwm.launchd.enable = false`.
 
@@ -67,7 +68,7 @@ After either installation, finish with the [first-launch setup](#first-launch-se
 
 ## GitHub Releases
 
-1. Download the latest `OmniWM-v<version>.zip` app archive from [Releases](https://github.com/OmniNull/OmniWM/releases).
+1. Download the `OmniWM-v<version>.zip` app archive from the [latest release](https://github.com/OmniNull/OmniWM/releases/latest).
 2. Extract and move `OmniWM.app` to `/Applications`.
 3. Continue with the first-launch setup.
 
@@ -83,11 +84,25 @@ After either installation, finish with the [first-launch setup](#first-launch-se
 An optional **System Hyper Trigger** (acting as the `Hyper` chord while a key or mouse button is held) also needs the Input Monitoring permission. See [Keyboard Shortcuts](/guides/keyboard-shortcuts/).
 :::
 
+## Canary builds
+
+Stable releases are recommended for everyday use. Canary builds let you try recent changes and help test fixes before the next release. Daily scheduled runs publish a build only when the checked-out `main` commit, or the app commit beneath any documentation-only commits on top, passes CI and includes app changes since the newest stable or canary tag in its history; documentation-only changes do not trigger a new build. Builds are signed and notarized, but may contain regressions.
+
+To try one with a Homebrew or GitHub Releases install:
+
+1. Back up your OmniWM config folder, normally `~/.config/omniwm/`.
+2. Quit OmniWM, then download the newest [canary build](https://github.com/OmniNull/OmniWM/releases?q=canary) and replace `OmniWM.app` in `/Applications` with the app from its ZIP.
+3. Relaunch OmniWM. For a build using Luau settings, follow the [upgrade note](#upgrading) above.
+
+Canary builds check only for newer published Canary releases. Stable builds continue to check only stable releases. Use `Install and Relaunch` in the update popup, download from the release page, or use `brew upgrade --cask omniwm@canary` if you installed that Homebrew cask and its new version is available. Older Canary builds need one manual update to gain Canary update checks.
+
+To return to stable, quit OmniWM. If you installed `omniwm@canary`, run `brew uninstall --cask omniwm@canary` followed by `brew install --cask omniwm`. For an existing `omniwm` Homebrew install, run `brew reinstall --cask omniwm`; for a direct download, replace the app with the [latest release](https://github.com/OmniNull/OmniWM/releases/latest). If stable cannot read settings saved by a canary, quit OmniWM and restore your copy. When reporting a canary bug, include its release link.
+
 ## Updates
 
 OmniWM checks for updates by default:
 
 - On launch, OmniWM polls the latest GitHub release at most once per day.
-- Updates stay manual. OmniWM does not auto-download or auto-install a new release.
-- When a newer release is available, OmniWM shows a centered popup with release notes and actions for `Open Release Page`, `Copy brew upgrade omniwm`, `Skip This Version`, and `Not Now`.
+- OmniWM never installs anything on its own. `Install and Relaunch` downloads the release's app zip from GitHub, checks it against the SHA-256 digest GitHub publishes for it, checks that the new app carries the release's version and is signed and notarized by the same Developer ID as the running copy, swaps the bundle in place and relaunches. If you cancel the quit, the new version starts on the next launch. The button only appears when the release has an app zip and OmniWM can write to its own bundle, so Nix store and other read-only installs keep the manual actions.
+- When a newer release is available, OmniWM shows a centered popup with release notes and actions for `Install and Relaunch` (when available), `Open Release Page`, `Copy brew upgrade omniwm`, `Skip This Version`, and `Not Now`.
 - You can control this from **Settings > General > Updates** or trigger a manual check from the status bar menu with `Check for Updates...`.

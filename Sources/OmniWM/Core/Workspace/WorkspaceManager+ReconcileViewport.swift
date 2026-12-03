@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -9,10 +9,12 @@ extension WorkspaceManager {
     func recordLayoutOperation(
         _ operation: LayoutOperation,
         in workspaceId: WorkspaceDescriptor.ID,
-        source: WMEventSource = .command
+        source: WMEventSource = .command,
+        preMutate: () -> Void = {}
     ) {
         recordReconcileEvent(
-            .layoutOperationPerformed(workspaceId: workspaceId, operation: operation, source: source)
+            .layoutOperationPerformed(workspaceId: workspaceId, operation: operation, source: source),
+            preMutate: preMutate
         )
     }
 

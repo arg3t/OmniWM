@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
 import Carbon
 import Observation
-import SwiftUI
 
 @MainActor
 enum CommandPaletteSearch {
+    private struct WindowSearchMatch {
+        let item: CommandPaletteWindowItem
+        let rank: Int
+        let recency: Int
+    }
+
     private static let unassignedShortcut = String(localized: "Unassigned")
     private static let noShortcut = String(localized: "No shortcut")
     private static let hiddenSearchTerms = ActionCatalog.uniqueTerms([
@@ -29,45 +34,40 @@ enum CommandPaletteSearch {
         }
         let query = trimmedQuery.lowercased()
 
-        let scored: [(CommandPaletteWindowItem, Int)] = items.compactMap { item in
-            let titleLower = item.title.lowercased()
-            let appLower = item.appName.lowercased()
-
-            if let range = titleLower.range(of: query) {
-                let pos = titleLower.distance(from: titleLower.startIndex, to: range.lowerBound)
-                return (item, pos)
+        var markedMatches: [CommandPaletteWindowItem] = []
+        var otherMatches: [WindowSearchMatch] = []
+        for (recency, item) in items.enumerated() {
+            if item.markNames.contains(where: { $0.localizedCaseInsensitiveContains(query) }) {
+                markedMatches.append(item)
+            } else if let rank = windowSearchRank(item, query: query) {
+                otherMatches.append(.init(item: item, rank: rank, recency: recency))
             }
-
-            if let range = appLower.range(of: query) {
-                let pos = appLower.distance(from: appLower.startIndex, to: range.lowerBound)
-                return (item, 1000 + pos)
-            }
-
-            let workspaceLower = item.workspaceName.lowercased()
-            if let range = workspaceLower.range(of: query) {
-                let pos = workspaceLower.distance(from: workspaceLower.startIndex, to: range.lowerBound)
-                return (item, 2000 + pos)
-            }
-
-            if item.isAppHidden {
-                for term in hiddenSearchTerms {
-                    if let range = term.range(of: query) {
-                        let pos = term.distance(from: term.startIndex, to: range.lowerBound)
-                        return (item, 3000 + pos)
-                    }
-                }
-            }
-
-            return nil
         }
+        return markedMatches + otherMatches.sorted {
+            $0.rank == $1.rank ? $0.recency < $1.recency : $0.rank < $1.rank
+        }.map(\.item)
+    }
 
-        return scored
-            .sorted { lhs, rhs in
-                if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
-                if lhs.0.title.count != rhs.0.title.count { return lhs.0.title.count < rhs.0.title.count }
-                return lhs.0.title < rhs.0.title
-            }
-            .map(\.0)
+    private static func windowSearchRank(_ item: CommandPaletteWindowItem, query: String) -> Int? {
+        let title = item.title.lowercased()
+        if let range = title.range(of: query) {
+            return title.distance(from: title.startIndex, to: range.lowerBound)
+        }
+        let appName = item.appName.lowercased()
+        if let range = appName.range(of: query) {
+            return 1000 + appName.distance(from: appName.startIndex, to: range.lowerBound)
+        }
+        let workspaceName = item.workspaceName.lowercased()
+        if let range = workspaceName.range(of: query) {
+            return 2000 + workspaceName.distance(from: workspaceName.startIndex, to: range.lowerBound)
+        }
+        if item.isAppHidden,
+           let term = hiddenSearchTerms.first(where: { $0.contains(query) }),
+           let range = term.range(of: query)
+        {
+            return 3000 + term.distance(from: term.startIndex, to: range.lowerBound)
+        }
+        return nil
     }
 
     static func filterMenuItems(_ items: [MenuItemModel], query rawQuery: String) -> [MenuItemModel] {
@@ -170,6 +170,16 @@ enum CommandPaletteSearch {
         .map(\.0)
     }
 
+    static func observeCommandItems(
+        from wmController: WMController, update: @escaping @MainActor ([CommandPaletteCommandItem]) -> Void
+    ) {
+        update(buildCommandItems(from: wmController))
+        wmController.configScript?.onCommandsChanged = { [weak wmController] in
+            guard let wmController else { return }
+            update(buildCommandItems(from: wmController))
+        }
+    }
+
     static func buildCommandItems(from wmController: WMController) -> [CommandPaletteCommandItem] {
         let layoutType = wmController.activeWorkspace().map {
             wmController.settings.workspaces.layoutType(for: $0.name)
@@ -179,12 +189,16 @@ enum CommandPaletteSearch {
             uniquingKeysWith: { first, _ in first }
         )
 
-        return ActionCatalog.allSpecs().filter { spec in
-            switch spec.command {
-            case .presentation(.overview): wmController.settings.overview.enabled
-            case .presentation(.quakeTerminal): wmController.settings.quakeTerminal.enabled
-            default: true
-            }
+        let apps = wmController.shellAppCatalog.definitions.values.filter { $0.id != ShellAppWindowManager.exampleID }
+        let appSpecs = apps.flatMap { app in
+            [false, true].compactMap { ActionCatalog.shellAppSpec(appID: app.id, title: app.title, newWindow: $0) }
+        }
+        var specs = ActionCatalog.allSpecs() + appSpecs
+        for command in wmController.configScript?.acceptedCommands ?? [] {
+            specs.append(command.paletteSpec)
+        }
+        return specs.filter {
+            !$0.command.isPresentationLocal && wmController.settings.isCommandFeatureEnabled($0.command)
         }.map { spec in
             let trigger = spec.visibility == .unassignable ? nil : triggersByID[spec.id]
             let hasShortcut = trigger?.isUnassigned == false
@@ -220,23 +234,13 @@ enum CommandPaletteSearch {
     }
 
     private static func commandSearchRank(_ item: CommandPaletteCommandItem, query: String) -> Int? {
-        let title = ActionCatalog.normalizedSearchTerm(item.spec.localizedTitle)
-        if title.hasPrefix(query) { return 0 }
-        if title.contains(query) { return 1 }
-
-        let layout = ActionCatalog.normalizedSearchTerm(item.spec.layoutCompatibility.rawValue)
-        let localizedLayout = ActionCatalog.normalizedSearchTerm(item.spec.layoutCompatibility.localizedDisplayName)
-        let category = ActionCatalog.normalizedSearchTerm(item.spec.category.rawValue)
-        let localizedCategory = ActionCatalog.normalizedSearchTerm(item.spec.category.localizedDisplayName)
-        let terms = ActionCatalog.normalizedSearchTerms(for: item.id)
-            ?? item.spec.searchTerms.map(ActionCatalog.normalizedSearchTerm)
-        if terms.contains(where: {
-            $0 != title && $0 != layout && $0 != localizedLayout && $0 != category && $0 != localizedCategory
-                && $0.contains(query)
-        }) { return 2 }
-        if category.contains(query) || localizedCategory.contains(query) { return 3 }
-        if layout.contains(query) || localizedLayout.contains(query) { return 4 }
-        if item.shortcutSearchTerms.contains(where: { $0.contains(query) }) { return 5 }
+        let keys = ActionCatalog.searchKeys(for: item.spec)
+        if keys.title.hasPrefix(query) { return 0 }
+        if keys.title.contains(query) { return 1 }
+        for term in keys.terms where term.contains(query) { return 2 }
+        for term in keys.categoryTerms where term.contains(query) { return 3 }
+        for term in keys.layoutTerms where term.contains(query) { return 4 }
+        for term in item.shortcutSearchTerms where term.contains(query) { return 5 }
         return nil
     }
 
@@ -255,7 +259,36 @@ enum CommandPaletteSearch {
         return titleOrder == .orderedSame ? lhs.id < rhs.id : titleOrder == .orderedAscending
     }
 
-    static func buildWindowItems(from wmController: WMController) -> [CommandPaletteWindowItem] {
+    static func orderWindowItems(
+        _ items: [CommandPaletteWindowItem],
+        focusRecencyOrder: [WindowToken],
+        confirmedFocusToken: WindowToken? = nil,
+        focusedWindowToken: WindowToken? = nil
+    ) -> [CommandPaletteWindowItem] {
+        let focusOrder = [confirmedFocusToken, focusedWindowToken].compactMap { $0 } + focusRecencyOrder
+        let focusRanks = Dictionary(
+            focusOrder.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return items.sorted {
+            (
+                $0.isAppHidden ? 1 : 0,
+                focusRanks[$0.id] ?? Int.max,
+                $0.appName,
+                $0.title
+            ) < (
+                $1.isAppHidden ? 1 : 0,
+                focusRanks[$1.id] ?? Int.max,
+                $1.appName,
+                $1.title
+            )
+        }
+    }
+
+    static func buildWindowItems(
+        from wmController: WMController,
+        focusedWindow: CommandPaletteFocusTarget? = nil
+    ) -> [CommandPaletteWindowItem] {
         let entries = wmController.workspaceManager.allEntries()
         var items: [CommandPaletteWindowItem] = []
         items.reserveCapacity(entries.count)
@@ -264,25 +297,46 @@ enum CommandPaletteSearch {
             guard entry.layoutReason == .standard,
                   let handle = wmController.workspaceManager.handle(for: entry.token) else { continue }
 
-            let title = AXWindowService.titlePreferFast(windowId: UInt32(entry.windowId)) ?? ""
-            let appInfo = wmController.appInfoCache.info(for: entry.pid)
+            let presentation = wmController.appInfoCache.presentation(
+                for: entry, title: AXWindowService.titlePreferFast(windowId: UInt32(entry.windowId))
+            )
             let workspaceName = wmController.workspaceManager.descriptor(for: entry.workspaceId)?.name ?? "?"
 
             items.append(CommandPaletteWindowItem(
                 id: entry.token,
                 handle: handle,
-                title: title,
-                appName: appInfo?.name ?? String(localized: "Unknown"),
-                appIcon: appInfo?.icon,
+                title: presentation.title ?? "",
+                appName: presentation.name ?? String(localized: "Unknown"),
                 workspaceName: workspaceName,
-                isAppHidden: wmController.workspaceManager.isAppHidden(pid: entry.pid)
+                isAppHidden: wmController.workspaceManager.isAppHidden(pid: entry.pid),
+                markNames: wmController.windowMarkRegistry.names(for: entry.token),
+                bundleIdentifier: entry.target.hostedMetadata == nil
+                    ? wmController.appInfoCache.bundleId(for: entry.pid)
+                    : nil,
+                hostedSymbol: entry.target.hostedMetadata?.icon
             ))
         }
 
-        items.sort {
-            ($0.isAppHidden ? 1 : 0, $0.appName, $0.title)
-                < ($1.isAppHidden ? 1 : 0, $1.appName, $1.title)
+        let focusedWindowToken = focusedWindow.flatMap { target in
+            target.focusedWindowID.map {
+                WindowToken(pid: target.app.processIdentifier, windowId: Int($0))
+            }
         }
-        return items
+        return orderWindowItems(
+            items,
+            focusRecencyOrder: wmController.workspaceManager.windowFocusRecencyOrder,
+            confirmedFocusToken: wmController.workspaceManager.selectedManagedToken,
+            focusedWindowToken: focusedWindowToken
+        )
+    }
+}
+
+extension ConfigScriptNamedCommand {
+    fileprivate var paletteSpec: ActionSpec {
+        ActionSpec(
+            id: "scriptCommand." + name, command: .configFunction(function), title: name, localizedTitle: name,
+            keywords: [], category: .script, visibility: .unassignable, layoutCompatibility: .shared,
+            defaultBinding: .unassigned, ipcCommandName: nil
+        )
     }
 }

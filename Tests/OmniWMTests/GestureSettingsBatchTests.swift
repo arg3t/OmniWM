@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWM
@@ -16,7 +16,9 @@ final class GestureSettingsBatchTests: XCTestCase {
                 var candidate = settings.gestures.export()
                 candidate.scrollEnabled = !startsWithColumns
                 candidate.windowMoveEnabled = startsWithColumns
+                candidate.windowMoveSensitivity = 1.75
                 candidate.windowGestureSensitivity = 2.5
+                candidate.dwindleGroupDragAcrossDisplays = .window
                 var published: [SettingsExport.Gestures] = []
                 var availability: [Bool] = []
                 let originalOnChange = settings.gestures.onChange
@@ -94,8 +96,10 @@ final class GestureSettingsBatchTests: XCTestCase {
             equivalent.windowMoveFingerCount = nil
             equivalent.windowResizeEnabled = nil
             equivalent.windowResizeFingerCount = nil
+            equivalent.windowMoveSensitivity = .nan
             equivalent.windowGestureSensitivity = .infinity
             equivalent.scrollSensitivity = .nan
+            equivalent.mouseWheelSensitivity = .infinity
             gestures.apply(equivalent)
 
             XCTAssertEqual(changes, 0)
@@ -108,7 +112,7 @@ final class GestureSettingsBatchTests: XCTestCase {
             let original = settings.gestures.export()
             var candidate = original
             candidate.windowMoveEnabled = true
-            candidate.windowMoveFingerCount = candidate.fingerCount
+            candidate.windowMoveFingerCount = GestureFingerCount(rawValue: candidate.fingerCount.rawValue)
             var changes = 0
             var availability: [Bool] = []
             let originalOnChange = settings.gestures.onChange

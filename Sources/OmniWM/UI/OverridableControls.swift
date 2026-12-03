@@ -1,33 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import SwiftUI
-
-struct SettingsPage<Content: View>: View {
-    let subtitle: String?
-    @ViewBuilder let content: () -> Content
-
-    init(
-        subtitle: String? = nil,
-        @ViewBuilder content: @escaping () -> Content
-    ) {
-        self.subtitle = subtitle
-        self.content = content
-    }
-
-    var body: some View {
-        Form {
-            if let subtitle {
-                Section {
-                    SettingsCaption(subtitle)
-                }
-            }
-
-            content()
-        }
-        .formStyle(.grouped)
-    }
-}
 
 struct SettingsCaption: View {
     let content: Text
@@ -61,6 +35,7 @@ struct SettingsValueText: View {
 }
 
 struct SettingsSliderRow: View {
+    var field: SettingsFieldMark?
     let label: String
     @Binding var value: Double
     let range: ClosedRange<Double>
@@ -73,19 +48,20 @@ struct SettingsSliderRow: View {
     var body: some View {
         LabeledContent(label) {
             HStack {
-                Slider(value: $value, in: range, step: step) {
-                    Text(label)
-                }
-                .labelsHidden()
-                .accessibilityLabel(label)
-                .accessibilityValue(valueText)
-
-                SettingsValueText(text: valueText, width: valueWidth)
+                SettingsValueSlider(
+                    label: label,
+                    value: $value,
+                    range: range,
+                    step: step,
+                    valueText: valueText,
+                    width: valueWidth
+                )
                 if let resetAction {
                     ResetIconButton(title: resetHelp, action: resetAction)
                 }
             }
         }
+        .settingsField(field)
     }
 }
 
@@ -118,45 +94,34 @@ struct SettingsNumberStepperRow: View {
     }
 }
 
-struct MonitorScopeSection: View {
-    @Binding var selectedMonitor: Monitor.ID?
-    let monitors: [Monitor]
-    let hasOverrides: (Monitor) -> Bool
-    let reset: (Monitor) -> Void
+struct MonitorScopeSection<Row: MonitorSettingsType>: View where Row.ID == UUID {
+    @Binding var selection: MonitorOverrideTarget.ID?
+    let choices: [MonitorOverrideTarget]
+    let rows: [Row]
+    let field: SettingsFieldID
+    let reset: (MonitorOverrideTarget) -> Void
 
     var body: some View {
-        Section("Configuration Scope") {
-            Picker("Configure", selection: $selectedMonitor) {
-                Text("Global Defaults").tag(nil as Monitor.ID?)
-                if !monitors.isEmpty {
-                    Divider()
-                    ForEach(monitors, id: \.id) { monitor in
-                        HStack {
-                            Text(monitor.name)
-                            if monitor.isMain {
-                                Text("(Main)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tag(monitor.id as Monitor.ID?)
-                    }
-                }
-            }
-
-            if let monitorId = selectedMonitor,
-               let monitor = monitors.first(where: { $0.id == monitorId })
-            {
+        Section("Display") {
+            MonitorOverridePicker(
+                title: "Configure",
+                allDisplays: "All Displays",
+                choices: choices,
+                selection: $selection
+            )
+            if let target = choices.first(where: { $0.id == selection }) {
+                let row = target.settings(in: rows)?.id.uuidString
+                if let identifier = target
+                    .savedIdentifier { Text(verbatim: identifier).font(.caption).textSelection(.enabled) }
                 LabeledContent("Overrides") {
                     HStack {
-                        Text(hasOverrides(monitor) ? String(localized: "Custom") :
-                            String(localized: "Using global defaults"))
+                        Text(row != nil ? String(localized: "Custom") : String(localized: "Using global defaults"))
                             .foregroundStyle(.secondary)
-                        Button("Reset to Global") {
-                            reset(monitor)
-                        }
-                        .disabled(!hasOverrides(monitor))
+                        Button("Reset Display Overrides") { reset(target) }
+                            .disabled(row == nil)
                     }
                 }
+                .settingsField(field, row: row)
             }
         }
     }
@@ -180,7 +145,28 @@ struct ResetIconButton: View {
     }
 }
 
+struct OverrideStatus: View {
+    let label: String
+    let isOverridden: Bool
+    let onReset: () -> Void
+
+    var body: some View {
+        if isOverridden {
+            ResetIconButton(title: String(localized: "Reset \(label) to global default"), action: onReset)
+        } else {
+            Text("Global")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 45)
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityLabel(String(localized: "\(label) uses global default"))
+        }
+    }
+}
+
 struct OverridableToggle: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: Bool?
     let globalValue: Bool
@@ -205,28 +191,17 @@ struct OverridableToggle: View {
                 .labelsHidden()
                 .accessibilityLabel(label)
 
-                overrideStatus
+                OverrideStatus(label: label, isOverridden: isOverridden, onReset: onReset)
             }
         } label: {
             Text(label)
         }
-    }
-
-    @ViewBuilder
-    private var overrideStatus: some View {
-        if isOverridden {
-            ResetIconButton(title: String(localized: "Reset \(label) to global default"), action: onReset)
-        } else {
-            Text("Global")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 45)
-                .accessibilityLabel(String(localized: "\(label) uses global default"))
-        }
+        .settingsField(field)
     }
 }
 
 struct OverridablePicker<T: Hashable & Identifiable>: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: T?
     let globalValue: T
@@ -257,26 +232,15 @@ struct OverridablePicker<T: Hashable & Identifiable>: View {
                 .labelsHidden()
                 .accessibilityLabel(label)
 
-                overrideStatus
+                OverrideStatus(label: label, isOverridden: isOverridden, onReset: onReset)
             }
         }
-    }
-
-    @ViewBuilder
-    private var overrideStatus: some View {
-        if isOverridden {
-            ResetIconButton(title: String(localized: "Reset \(label) to global default"), action: onReset)
-        } else {
-            Text("Global")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 45)
-                .accessibilityLabel(String(localized: "\(label) uses global default"))
-        }
+        .settingsField(field)
     }
 }
 
 struct OverridableSlider: View {
+    var field: SettingsFieldMark?
     let label: String
     let value: Double?
     let globalValue: Double
@@ -298,94 +262,12 @@ struct OverridableSlider: View {
         LabeledContent(label) {
             HStack {
                 let displayValue = formatter(effectiveValue)
-                Slider(value: Binding(
-                    get: { effectiveValue },
-                    set: { onChange($0) }
-                ), in: range, step: step) {
-                    Text(label)
-                }
-                .labelsHidden()
-                .accessibilityLabel(label)
-                .accessibilityValue(displayValue)
-
-                SettingsValueText(text: displayValue, width: 48)
-                overrideStatus
+                SettingsValueSlider(label: label, value: Binding(
+                    get: { effectiveValue }, set: { onChange($0) }
+                ), range: range, step: step, valueText: displayValue, width: 48, formatDraft: formatter)
+                OverrideStatus(label: label, isOverridden: isOverridden, onReset: onReset)
             }
         }
-    }
-
-    @ViewBuilder
-    private var overrideStatus: some View {
-        if isOverridden {
-            ResetIconButton(title: String(localized: "Reset \(label) to global default"), action: onReset)
-        } else {
-            Text("Global")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 45)
-                .accessibilityLabel(String(localized: "\(label) uses global default"))
-        }
-    }
-}
-
-struct OverridableStepper: View {
-    let label: String
-    let value: Double?
-    let globalValue: Double
-    let step: Double
-    let formatter: (Double) -> String
-    let onChange: (Double) -> Void
-    let onReset: () -> Void
-
-    private var effectiveValue: Double {
-        value ?? globalValue
-    }
-
-    private var isOverridden: Bool {
-        value != nil
-    }
-
-    private var binding: Binding<Double> {
-        Binding(
-            get: { effectiveValue },
-            set: { onChange($0) }
-        )
-    }
-
-    var body: some View {
-        LabeledContent(label) {
-            HStack {
-                let displayValue = formatter(effectiveValue)
-                Stepper(value: binding, step: step) {
-                    EmptyView()
-                }
-                .labelsHidden()
-                .accessibilityLabel(label)
-                .accessibilityValue(displayValue)
-
-                TextField(label, value: binding, format: .number)
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 64)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityLabel(label)
-
-                SettingsValueText(text: displayValue, width: 60)
-                overrideStatus
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var overrideStatus: some View {
-        if isOverridden {
-            ResetIconButton(title: String(localized: "Reset \(label) to global default"), action: onReset)
-        } else {
-            Text("Global")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 45)
-                .accessibilityLabel(String(localized: "\(label) uses global default"))
-        }
+        .settingsField(field)
     }
 }

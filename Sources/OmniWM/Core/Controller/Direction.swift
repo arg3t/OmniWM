@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 
@@ -65,39 +65,7 @@ extension ScrollModifierKey {
         switch self {
         case .optionShift: [.maskAlternate, .maskShift]
         case .controlShift: [.maskControl, .maskShift]
-        }
-    }
-}
-
-extension MouseMoveModifierKey {
-    var cgEventFlags: CGEventFlags? {
-        switch self {
-        case .off: nil
-        case .option: .maskAlternate
-        case .control: .maskControl
-        case .command: .maskCommand
-        case .controlOption: [.maskControl, .maskAlternate]
-        case .optionCommand: [.maskAlternate, .maskCommand]
-        case .controlCommand: [.maskControl, .maskCommand]
-        case .controlOptionCommand: [.maskControl, .maskAlternate, .maskCommand]
-        }
-    }
-}
-
-extension MouseResizeModifierKey {
-    var cgEventFlag: CGEventFlags {
-        switch self {
-        case .option: .maskAlternate
-        case .control: .maskControl
-        case .command: .maskCommand
-        case .shift: .maskShift
-        case .controlOption: [.maskControl, .maskAlternate]
-        case .optionCommand: [.maskAlternate, .maskCommand]
-        case .optionShift: [.maskAlternate, .maskShift]
-        case .controlCommand: [.maskControl, .maskCommand]
-        case .controlShift: [.maskControl, .maskShift]
         case .commandShift: [.maskCommand, .maskShift]
-        case .controlOptionCommand: [.maskControl, .maskAlternate, .maskCommand]
         case .controlOptionShift: [.maskControl, .maskAlternate, .maskShift]
         case .optionCommandShift: [.maskAlternate, .maskCommand, .maskShift]
         case .controlCommandShift: [.maskControl, .maskCommand, .maskShift]

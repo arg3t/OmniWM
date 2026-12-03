@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 
 public enum IPCQueryName: String, Codable, CaseIterable, Equatable, Sendable {
     case workspaceBar = "workspace-bar"
@@ -19,6 +20,8 @@ public enum IPCQueryName: String, Codable, CaseIterable, Equatable, Sendable {
     case subscriptions
     case capabilities
     case metrics
+    case shellWidgets = "shell-widgets"
+    case dwindleTree = "dwindle-tree"
 }
 
 public struct IPCQuerySelectors: Codable, Equatable, Sendable {
@@ -106,19 +109,26 @@ public struct IPCQuerySelectors: Codable, Equatable, Sendable {
     }
 }
 
+public enum IPCQuerySort: String, Codable, CaseIterable, Equatable, Sendable {
+    case mru
+}
+
 public struct IPCQueryRequest: Codable, Equatable, Sendable {
     public let name: IPCQueryName
     public let selectors: IPCQuerySelectors
     public let fields: [String]
+    public let sort: IPCQuerySort?
 
     public init(
         name: IPCQueryName,
         selectors: IPCQuerySelectors = IPCQuerySelectors(),
-        fields: [String] = []
+        fields: [String] = [],
+        sort: IPCQuerySort? = nil
     ) {
         self.name = name
         self.selectors = selectors
         self.fields = fields
+        self.sort = sort
     }
 }
 
@@ -222,6 +232,8 @@ public struct IPCWindowQuerySnapshot: Codable, Equatable, Sendable {
     public let isScratchpad: Bool?
     public let scratchpadIndex: Int?
     public let hiddenReason: IPCHiddenReason?
+    public let columnIndex: Int?
+    public let focusRank: Int?
 
     public init(
         id: String? = nil,
@@ -241,7 +253,9 @@ public struct IPCWindowQuerySnapshot: Codable, Equatable, Sendable {
         isAppHidden: Bool? = nil,
         isScratchpad: Bool? = nil,
         scratchpadIndex: Int? = nil,
-        hiddenReason: IPCHiddenReason? = nil
+        hiddenReason: IPCHiddenReason? = nil,
+        columnIndex: Int? = nil,
+        focusRank: Int? = nil
     ) {
         self.id = id
         self.pid = pid
@@ -261,6 +275,8 @@ public struct IPCWindowQuerySnapshot: Codable, Equatable, Sendable {
         self.isScratchpad = isScratchpad
         self.scratchpadIndex = scratchpadIndex
         self.hiddenReason = hiddenReason
+        self.columnIndex = columnIndex
+        self.focusRank = focusRank
     }
 }
 
@@ -269,6 +285,18 @@ public struct IPCWindowsQueryResult: Codable, Equatable, Sendable {
 
     public init(windows: [IPCWindowQuerySnapshot]) {
         self.windows = windows
+    }
+}
+
+public struct IPCWorkspaceColumn: Codable, Equatable, Sendable {
+    public let index: Int
+    public let mode: IPCColumnDisplayMode
+    public let viewport: IPCColumnViewport
+
+    public init(index: Int, mode: IPCColumnDisplayMode = .normal, viewport: IPCColumnViewport) {
+        self.index = index
+        self.mode = mode
+        self.viewport = viewport
     }
 }
 
@@ -284,6 +312,7 @@ public struct IPCWorkspaceQuerySnapshot: Codable, Equatable, Sendable {
     public let isCurrent: Bool?
     public let counts: IPCWorkspaceWindowCounts?
     public let focusedWindowId: String?
+    public let columns: [IPCWorkspaceColumn]?
 
     public init(
         id: String? = nil,
@@ -296,7 +325,8 @@ public struct IPCWorkspaceQuerySnapshot: Codable, Equatable, Sendable {
         isVisible: Bool? = nil,
         isCurrent: Bool? = nil,
         counts: IPCWorkspaceWindowCounts? = nil,
-        focusedWindowId: String? = nil
+        focusedWindowId: String? = nil,
+        columns: [IPCWorkspaceColumn]? = nil
     ) {
         self.id = id
         self.rawName = rawName
@@ -309,6 +339,7 @@ public struct IPCWorkspaceQuerySnapshot: Codable, Equatable, Sendable {
         self.isCurrent = isCurrent
         self.counts = counts
         self.focusedWindowId = focusedWindowId
+        self.columns = columns
     }
 }
 
@@ -336,6 +367,11 @@ public struct IPCDisplayQuerySnapshot: Codable, Equatable, Sendable {
     public let outerGapBottom: Double?
     public let fullscreenUsesOuterGaps: Bool?
     public let activeWorkspace: IPCWorkspaceRef?
+    public let uuid: String?
+    public let notch: IPCSpan?
+    public let menuBarHeight: Double?
+    public let barFrames: [IPCRect]?
+    public let reservedInsets: IPCInsets?
 
     public init(
         id: String? = nil,
@@ -352,7 +388,12 @@ public struct IPCDisplayQuerySnapshot: Codable, Equatable, Sendable {
         outerGapTop: Double? = nil,
         outerGapBottom: Double? = nil,
         fullscreenUsesOuterGaps: Bool? = nil,
-        activeWorkspace: IPCWorkspaceRef? = nil
+        activeWorkspace: IPCWorkspaceRef? = nil,
+        uuid: String? = nil,
+        notch: IPCSpan? = nil,
+        menuBarHeight: Double? = nil,
+        barFrames: [IPCRect]? = nil,
+        reservedInsets: IPCInsets? = nil
     ) {
         self.id = id
         self.name = name
@@ -369,6 +410,11 @@ public struct IPCDisplayQuerySnapshot: Codable, Equatable, Sendable {
         self.outerGapBottom = outerGapBottom
         self.fullscreenUsesOuterGaps = fullscreenUsesOuterGaps
         self.activeWorkspace = activeWorkspace
+        self.uuid = uuid
+        self.notch = notch
+        self.menuBarHeight = menuBarHeight
+        self.barFrames = barFrames
+        self.reservedInsets = reservedInsets
     }
 }
 

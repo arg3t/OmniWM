@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Dispatch
 import Foundation
@@ -58,7 +58,8 @@ enum EventIntakeTrace {
             cgsIdentity(event)
         case let .axWindow(event):
             axIdentity(event)
-        case let .application(event):
+        case let .application(event),
+             let .observedApplication(event, _):
             applicationIdentity(event)
         case let .activationFactsResolved(facts):
             Identity(kind: "activation-facts", pid: facts.pid, windowId: facts.focusedWindow?.axRef.windowId ?? 0)
@@ -67,13 +68,19 @@ enum EventIntakeTrace {
         case .activeSpaceChanged: Identity(kind: "active-space")
         case .display: Identity(kind: "display")
         case .hotkeyInvocation: Identity(kind: "hotkey")
+        case .windowSwitcherAction: Identity(kind: "window-switcher")
         case .intentExpired: Identity(kind: "intent-expired")
         case .ipcCommand: Identity(kind: "ipc-command")
+        case .leftMouseDown: Identity(kind: "left-mouse-down")
+        case .leftMouseUp: Identity(kind: "left-mouse-up")
         case .mouseDragged: Identity(kind: "mouse-drag")
         case .mouseMoved: Identity(kind: "mouse-move")
         case .mouseScroll: Identity(kind: "mouse-scroll")
         case let .nativeFullscreenTransitionExpired(token, _):
             Identity(kind: "fullscreen-expired", pid: token.pid, windowId: token.windowId)
+        case .pointerEdgeCrossed: Identity(kind: "pointer-edge-cross")
+        case .pointerEdgeOwnershipChanged: Identity(kind: "pointer-edge-owner")
+        case .secureInputStateMayHaveChanged: Identity(kind: "secure-input")
         case .systemSleep: Identity(kind: "sleep")
         case .systemWake: Identity(kind: "wake")
         case let .windowConstraintsResolved(fact):
@@ -88,6 +95,8 @@ enum EventIntakeTrace {
         case let .closed(windowId): Identity(kind: "cgs.closed", windowId: Int(windowId))
         case let .frameChanged(windowId): Identity(kind: "cgs.frame", windowId: Int(windowId))
         case let .orderChanged(windowId): Identity(kind: "cgs.order", windowId: Int(windowId))
+        case let .visibilityChanged(windowId, orderedIn):
+            Identity(kind: orderedIn ? "cgs.ordered-in" : "cgs.ordered-out", windowId: Int(windowId))
         case let .titleChanged(windowId): Identity(kind: "cgs.title", windowId: Int(windowId))
         case let .frontAppChanged(pid): Identity(kind: "cgs.front-app", pid: pid)
         }
@@ -99,6 +108,7 @@ enum EventIntakeTrace {
         case let .windowDestroyed(pid, ref, _): Identity(kind: "ax.destroyed", pid: pid, windowId: ref.windowId)
         case let .windowMiniaturized(pid, ref, _): Identity(kind: "ax.minimized", pid: pid, windowId: ref.windowId)
         case let .windowDeminiaturized(pid, ref, _): Identity(kind: "ax.restored", pid: pid, windowId: ref.windowId)
+        case let .titleChanged(pid, windowId, _): Identity(kind: "ax.title", pid: pid, windowId: Int(windowId))
         }
     }
 

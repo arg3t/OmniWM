@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 @testable import OmniWM
@@ -7,6 +7,73 @@ import XCTest
 
 @MainActor
 final class PanelDismissalMonitorTests: XCTestCase {
+    override func tearDown() async throws {
+        PanelDismissalMonitor.screenFrames = { NSScreen.screens.map(\.frame) }
+    }
+
+    func testScreenChangeDismissesByDefaultAndAllowsTheOwnerToKeepItsPanel() async {
+        let builtIn = [CGRect(x: 0, y: 0, width: 1800, height: 1169)]
+        let docked = builtIn + [CGRect(x: 1800, y: 0, width: 1920, height: 1080)]
+        PanelDismissalMonitor.screenFrames = { builtIn }
+        let ordinary = PanelDismissalMonitor()
+        let retained = PanelDismissalMonitor()
+        let ordinaryDismissed = expectation(description: "ordinary panel dismissed")
+        let retainedChecked = expectation(description: "retained panel checked")
+        let panel = makePanel()
+        var retainedDismissals = 0
+        ordinary.start(
+            panels: [panel], isExemptWindow: { _ in false },
+            onDismiss: { ordinaryDismissed.fulfill() }
+        )
+        retained.start(
+            panels: [panel], isExemptWindow: { _ in false },
+            shouldDismissOnScreenChange: {
+                retainedChecked.fulfill()
+                return false
+            },
+            onDismiss: { retainedDismissals += 1 }
+        )
+        defer {
+            ordinary.stop()
+            retained.stop()
+        }
+
+        PanelDismissalMonitor.screenFrames = { docked }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await fulfillment(of: [ordinaryDismissed, retainedChecked], timeout: failureBound)
+        XCTAssertEqual(retainedDismissals, 0)
+
+        let restartedDismissed = expectation(description: "restarted panel dismissed")
+        ordinary.stop()
+        retained.start(
+            panels: [panel], isExemptWindow: { _ in false },
+            onDismiss: { restartedDismissed.fulfill() }
+        )
+        PanelDismissalMonitor.screenFrames = { builtIn }
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await fulfillment(of: [restartedDismissed], timeout: failureBound)
+    }
+
+    func testAWorkAreaChangeWithoutADisplayChangeKeepsThePanel() async {
+        let builtIn = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let external = CGRect(x: 1800, y: 0, width: 1920, height: 1080)
+        PanelDismissalMonitor.screenFrames = { [builtIn, external] }
+        let monitor = PanelDismissalMonitor()
+        var dismissals = 0
+        monitor.start(panels: [makePanel()], isExemptWindow: { _ in false }, onDismiss: { dismissals += 1 })
+        defer { monitor.stop() }
+        let compared = expectation(description: "observer compared the display frames")
+        PanelDismissalMonitor.screenFrames = {
+            compared.fulfill()
+            return [external, builtIn]
+        }
+
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        await fulfillment(of: [compared], timeout: failureBound)
+
+        XCTAssertEqual(dismissals, 0)
+    }
+
     func testLocalEscapeDismissesAndIsConsumed() throws {
         let panel = makePanel()
         let monitor = PanelDismissalMonitor()
@@ -95,6 +162,38 @@ final class PanelDismissalMonitorTests: XCTestCase {
         XCTAssertEqual(dismissals, 1)
     }
 
+    func testShadowMarginDismissesForLocalAndGlobalClicksWhileContentStaysOpen() throws {
+        let panel = makePanel(x: 300)
+        let monitor = PanelDismissalMonitor()
+        var dismissals = 0
+        monitor.start(
+            panels: [panel],
+            isExemptWindow: { _ in false },
+            containsPanelPoint: { panel, point in panel.frame.insetBy(dx: 10, dy: 10).contains(point) },
+            onDismiss: { dismissals += 1 }
+        )
+        defer { monitor.stop() }
+
+        let content = CGPoint(x: 100, y: 100)
+        let margin = CGPoint(x: 5, y: 100)
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown] {
+            XCTAssertFalse(monitor.handleLocalEvent(try mouseEvent(in: panel, at: content, type: type)))
+        }
+        monitor.handlePointer(location: panel.convertPoint(toScreen: content))
+        XCTAssertEqual(dismissals, 0)
+
+        for type in [NSEvent.EventType.leftMouseDown, .rightMouseDown] {
+            XCTAssertTrue(monitor.handleLocalEvent(try mouseEvent(in: panel, at: margin, type: type)))
+        }
+        monitor.handlePointer(location: panel.convertPoint(toScreen: margin))
+        XCTAssertEqual(dismissals, 3)
+
+        monitor.start(panels: [panel], isExemptWindow: { _ in false }, onDismiss: { dismissals += 1 })
+        XCTAssertFalse(monitor.handleLocalEvent(try mouseEvent(in: panel, at: margin)))
+        monitor.handlePointer(location: panel.convertPoint(toScreen: margin))
+        XCTAssertEqual(dismissals, 3)
+    }
+
     func testMembershipUpdateAcceptsNewPanelAndRemovesClosedSubmenu() throws {
         let root = makePanel()
         let submenu = makePanel(x: 300)
@@ -157,10 +256,12 @@ final class PanelDismissalMonitorTests: XCTestCase {
         )
     }
 
-    private func mouseEvent(in window: NSWindow) throws -> NSEvent {
+    private func mouseEvent(
+        in window: NSWindow, at point: CGPoint = CGPoint(x: 10, y: 10), type: NSEvent.EventType = .leftMouseDown
+    ) throws -> NSEvent {
         let event = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: CGPoint(x: 10, y: 10),
+            with: type,
+            location: point,
             modifierFlags: [],
             timestamp: 0,
             windowNumber: window.windowNumber,

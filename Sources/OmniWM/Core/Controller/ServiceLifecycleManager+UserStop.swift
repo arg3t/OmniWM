@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -21,9 +21,11 @@ extension ServiceLifecycleManager {
         userStopPhase = .restoring
         let deadline = ProcessInfo.processInfo.systemUptime + 2
         let targets = stopWindowTargets()
+        let updaterRestoration = controller?.layoutRefreshController.retireSteamUpdaterWindow()
         stopServices(retainingAXWorkers: true)
         Task {
             await recoverStopWindows(targets, deadline: deadline)
+            await updaterRestoration?.value
             finishStopRestoration(deadline: deadline)
         }
     }

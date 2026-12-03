@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -16,6 +16,13 @@ struct MonitorDwindleSettings: MonitorSettingsType {
     var singleWindowFit: SingleWindowFit?
     var useGlobalGaps: Bool?
     var innerGap: Double?
+
+    var hasOverrides: Bool {
+        var identity = Self(id: id, monitorName: monitorName)
+        identity.monitorDisplayUUID = monitorDisplayUUID
+        identity.monitorDisplayId = monitorDisplayId
+        return self != identity
+    }
 
     init(
         id: UUID = UUID(),

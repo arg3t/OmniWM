@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 import XCTest
 
@@ -33,15 +34,24 @@ final class IPCCommandWireShapeTests: XCTestCase {
 
     private func argument(_ kind: IPCCommandArgumentKind) -> IPCCommandArgumentValue {
         switch kind {
+        case .appID:
+            .appID("example")
         case .direction:
             .direction(.left)
         case .workspaceNumber,
              .columnIndex,
              .windowIndex,
-             .scratchpadIndex:
+             .scratchpadIndex,
+             .visibleContainerCount:
             .integer(2)
         case .layout:
             .layout(.niri)
+        case .paletteMode:
+            .paletteMode(.clipboard)
+        case .switcherDirection:
+            .switcherDirection(.next)
+        case .switcherScope:
+            .switcherScope(.allWorkspaces)
         case .resizeAxis:
             .resizeAxis(.horizontal)
         case .resizeOperation:
@@ -112,6 +122,7 @@ final class IPCCommandWireShapeTests: XCTestCase {
         #"{"arguments":{"change":{"kind":"set-proportion","value":0.5}},"name":"set-container-primary-span"}"#,
         #"{"arguments":{"change":{"kind":"set-proportion","value":0.5}},"name":"set-window-primary-span"}"#,
         #"{"arguments":{"change":{"kind":"set-proportion","value":0.5}},"name":"set-window-secondary-span"}"#,
+        #"{"arguments":{"visibleContainerCount":2},"name":"set-visible-containers"}"#,
         #"{"arguments":{"direction":"left"},"name":"swap-workspace-with-monitor"}"#,
         #"{"name":"balance-sizes"}"#,
         #"{"name":"move-to-root"}"#,
@@ -119,10 +130,14 @@ final class IPCCommandWireShapeTests: XCTestCase {
         #"{"name":"swap-split"}"#,
         #"{"arguments":{"axis":"horizontal","operation":"grow"},"name":"resize"}"#,
         #"{"arguments":{"operation":"grow"},"name":"resize-focused"}"#,
+        #"{"arguments":{"direction":"left"},"name":"resize-direction"}"#,
         #"{"arguments":{"direction":"left"},"name":"preselect"}"#,
         #"{"name":"preselect-clear"}"#,
         #"{"name":"open-command-palette"}"#,
+        #"{"arguments":{"mode":"clipboard"},"name":"open-command-palette-mode"}"#,
+        #"{"arguments":{"direction":"next"},"name":"window-switcher"}"#,
         #"{"name":"raise-all-floating-windows"}"#,
+        #"{"name":"toggle-floating-focus"}"#,
         #"{"name":"rescue-offscreen-windows"}"#,
         #"{"name":"toggle-workspace-layout"}"#,
         #"{"arguments":{"layout":"niri"},"name":"set-workspace-layout"}"#,
@@ -133,10 +148,23 @@ final class IPCCommandWireShapeTests: XCTestCase {
         #"{"name":"toggle-quake-terminal"}"#,
         #"{"name":"toggle-workspace-bar"}"#,
         #"{"name":"hidden-bar-panel"}"#,
+        #"{"name":"volume-up"}"#,
+        #"{"name":"volume-down"}"#,
+        #"{"name":"volume-mute"}"#,
+        #"{"name":"media-play-pause"}"#,
+        #"{"name":"media-next"}"#,
+        #"{"name":"media-previous"}"#,
+        #"{"name":"toggle-shortcut-pause"}"#,
+        #"{"name":"begin-prefix"}"#,
+        #"{"name":"toggle-window-mode"}"#,
+        #"{"name":"exit-keyboard-mode"}"#,
         #"{"name":"toggle-focused-window-floating"}"#,
         #"{"name":"close-focused-window"}"#,
         #"{"arguments":{"scratchpadIndex":2},"name":"scratchpad-assign"}"#,
         #"{"arguments":{"scratchpadIndex":2},"name":"scratchpad-toggle"}"#,
-        #"{"name":"open-menu-anywhere"}"#
+        #"{"name":"open-menu-anywhere"}"#,
+        #"{"name":"open-settings"}"#,
+        #"{"arguments":{"appId":"example"},"name":"app-open"}"#,
+        #"{"arguments":{"appId":"example"},"name":"app-new-window"}"#
     ]
 }

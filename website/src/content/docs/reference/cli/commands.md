@@ -16,21 +16,22 @@ omniwmctl <command> [arguments...] [--format json|ndjson|table|tsv|text] [--json
 | Command | Type | Description |
 |---------|------|-------------|
 | `ping` | remote | Verify IPC reachability and return `pong` |
-| `version` | remote | Return app and IPC protocol versions plus available build fingerprint fields |
+| `version`, `--version`, `-V` | remote | Return app and IPC protocol versions plus available build fingerprint fields |
 | `command` | remote | Execute window manager commands through the IPC command surface |
 | `capture` | remote | Start, stop, or inspect a diagnostics trace or performance capture |
 | `query` | remote | Query OmniWM state, registries, and protocol capabilities |
 | `rule` | remote | Manage persisted window rules and reapply them to windows |
 | `workspace` | remote | Perform workspace actions such as focusing, moving, or renaming by workspace name |
-| `window` | remote | Perform window actions using session-scoped opaque window IDs |
+| `window` | remote | Perform window actions using session-scoped opaque IDs; it also supports [window marks](/reference/cli/actions/#window-marks) and [window gather](/reference/cli/actions/#window-gather) |
+| `shell` | remote | Set [values for Luau bar widgets](/reference/cli/actions/#shell-widgets) or open their popouts |
 | `subscribe` | remote | Stream the subscribe handshake plus live event envelopes as JSON |
 | `watch` | remote | Consume subscription events and run a child command once per event |
 | `help`, `--help`, `-h` | local | Print CLI usage text without connecting to IPC |
-| `completion <zsh\|bash\|fish\|nu>` | local | Emit a shell completion script without connecting to IPC |
+| `completion <zsh\|bash\|fish\|nu>` | local | Emit shell registration for native completion without connecting to IPC |
 
 Remote commands require IPC to be enabled. Local commands work even when the IPC server is disabled.
 
-For Nushell 0.108 or newer, `omniwmctl completion nu` emits a module that adds Tab suggestions for commands, options, and fixed argument values. Save it as `omniwmctl-completions.nu` and import its `omniwmctl` definition from `config.nu`; see [shell completion setup](/reference/cli/overview/#nushell) for the commands. Regenerate the file after upgrading OmniWM.
+Shell completion requires `omniwmctl` on `PATH` when you press Tab. Fish requires version 4.0 or newer, and Nushell requires version 0.116.0 or newer. `omniwmctl completion nu` emits a registration module that delegates Tab suggestions to the installed native CLI. Save it as `omniwmctl-completions.nu` and import its `omniwmctl` definition from `config.nu`; see [shell completion setup](/reference/cli/overview/#nushell) for the commands.
 
 `omniwmctl version --json` returns `protocolVersion` and the available `appVersion`, `gitHash`, `buildConfiguration`, and `executableSHA256` fields in `result.payload`. Optional fields are omitted when unavailable; the fingerprint identifies the running app build and executable.
 
@@ -113,6 +114,8 @@ In Stack, `focus up/down` walks the visible client order with wrap. `move up/dow
 | `command switch-workspace anywhere` | `<number>` | shared | Focus a workspace by numeric workspace ID across all monitors |
 | `command switch-workspace slot` | `<number>` | shared | Switch to the workspace at a one-based position in the interaction monitor's ordered workspace list |
 
+With [`workspaceSwitchWrapAround`](/config/settings-reference/#general) set to `false`, `next` and `prev` stop at the ends of the workspace order.
+
 ### Move to Workspace
 
 | Command | Arguments | Layout | Description |
@@ -123,9 +126,9 @@ In Stack, `focus up/down` walks the visible client order with wrap. `move up/dow
 | `command move-to-workspace on-monitor` | `<number> <left\|right\|up\|down>` | shared | Move focused window to a workspace already assigned to the requested adjacent monitor |
 | `command move-to-workspace slot` | `<number>` | shared | Move focused window to the workspace at a one-based position in the interaction monitor's ordered workspace list |
 
-Workspace IDs are positive numeric strings. Direct hotkeys stay limited to `1-9`, but the workspace UI and IPC/CLI both support `10+`.
+Workspace IDs are positive numeric strings. Direct hotkeys for `1-9` have default bindings. Creating workspace `10+` adds unassigned direct hotkey actions. The workspace UI and IPC/CLI both support `10+`.
 
-Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever it lives. The `slot` variants address a position in the interaction monitor's ordered workspace list instead, the same order the workspace bar shows, so `switch-workspace slot 2` opens whichever workspace comes second on the monitor you are using. A slot beyond that monitor's list reports `not_found`; the native actions `Switch to Workspace Slot 1-9` and `Move to Workspace Slot 1-9` are unassigned by default.
+Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever it lives. The `slot` variants address a position in the interaction monitor's ordered workspace list instead, the same order the workspace bar shows, so `switch-workspace slot 2` opens whichever workspace comes second on the monitor you are using. A slot beyond that monitor's list reports `not_found`; the native actions `Switch to Workspace Slot 1-9` and `Move Focused Window to Workspace Slot 1-9` are unassigned by default.
 
 ### Monitor Focus
 
@@ -163,6 +166,7 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | `command set-container-primary-span` | `<size-change>` | niri | Set or adjust the focused container primary span |
 | `command set-window-primary-span` | `<size-change>` | niri | Set or adjust the focused window primary span |
 | `command set-window-secondary-span` | `<size-change>` | niri | Set or adjust the focused window secondary span |
+| `command set-visible-containers` | `<number>` | shared | **Unreleased:** available when building from `main`. Set how many Niri columns fit on screen, from 1 to 5, or `0` for Off, as the Visible Containers setting does |
 
 `<size-change>` accepts fixed pixels (`100`), proportions (`50%`), fixed deltas (`+10`), or proportional deltas (`-10%`).
 
@@ -175,6 +179,7 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | `command swap-split` | — | dwindle | Swap the active split |
 | `command resize` | `<horizontal\|vertical> <grow\|shrink>` | dwindle | Grow or shrink the selected window along an axis |
 | `command resize-focused` | `<grow\|shrink>` | dwindle | Grow or shrink the focused window |
+| `command resize-direction` | `<left\|right\|up\|down>` | dwindle | Move the focused window's right or bottom border toward a direction, or its opposite border when it has none |
 | `command preselect` | `<left\|right\|up\|down>` | dwindle | Set the preselection direction |
 | `command preselect clear` | — | dwindle | Clear the preselection |
 
@@ -197,6 +202,7 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | `command toggle-focused-window-floating` | — | shared | Toggle focused window between tiled and floating |
 | `command close-focused-window` | — | shared | Close the focused managed window through its close button; returns `window_action_failed` when the window has no close button or refuses the press |
 | `command raise-all-floating-windows` | — | shared | Raise all visible floating windows |
+| `command toggle-floating-focus` | — | shared | Toggle focus between the floating and tiled windows of the active workspace |
 | `command rescue-offscreen-windows` | — | shared | Clamp tracked floating windows back onto their visible monitors |
 | `command scratchpad assign <number>` | — | shared | Assign the focused window to scratchpad 1-10, or remove it when already there |
 | `command scratchpad toggle <number>` | — | shared | Show or hide the windows in scratchpad 1-10 |
@@ -206,7 +212,11 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | Command | Arguments | Layout | Description |
 |---------|-----------|--------|-------------|
 | `command open-command-palette` | — | shared | Toggle the command palette |
+| `command open-command-palette` | `<windows\|menu\|clipboard\|commands\|applications\|files>` | shared | Open the command palette in a mode; switch to it if open, close it if already there |
+| `command window-switcher` | `<next\|previous>` | shared | **Unreleased:** available when building from `main`. Open the window switcher in the remembered scope, or move its selection if open; releasing the held modifiers focuses the selection |
+| `command window-switcher` | `<next\|previous> <active-workspace\|visible-workspaces\|all-workspaces>` | shared | **Unreleased:** available when building from `main`. Open the window switcher in a scope, or move its selection if open; releasing the held modifiers focuses the selection |
 | `command open-menu-anywhere` | — | shared | Open the menu surface |
+| `command open-settings` | — | shared | **Unreleased:** available when building from `main`. Open OmniWM Settings, or bring it forward if it's open |
 | `command toggle-workspace-bar` | — | shared | Toggle workspace bar visibility |
 | `command hidden-bar panel` | — | shared | Toggle the panel containing configured hidden menu-bar items |
 | `command toggle-quake-terminal` | — | shared | Toggle the configured Quake terminal |
@@ -214,6 +224,30 @@ Workspace IDs are global, so `switch-workspace 3` targets workspace `3` wherever
 | `command toggle-system-stats` | — | shared | Toggle the system stats popup when a workspace-bar System Stats button is available |
 
 For example, run `omniwmctl command hidden-bar panel` to show or dismiss the Hidden Bar panel.
+
+### Keyboard Modes
+
+See [keyboard modes](/guides/keyboard-shortcuts/#keyboard-modes).
+
+| Command | Arguments | Layout | Description |
+|---------|-----------|--------|-------------|
+| `command toggle-shortcut-pause` | — | shared | Pause OmniWM shortcuts so their keys reach the focused app, or resume them |
+| `command begin-prefix` | — | shared | Arm the prefix: the next mode key runs its command; returns `no_change` when no mode key is assigned, Secure Input is on, the screen is locked, or OmniWM cannot capture keys |
+| `command toggle-window-mode` | — | shared | Enter Window mode, where mode keys run their commands until Escape, or leave it; refused for the same reasons as `begin-prefix` |
+| `command exit-keyboard-mode` | — | shared | Leave Pause, Prefix, or Window mode |
+
+### Volume and Media
+
+| Command | Arguments | Layout | Description |
+|---------|-----------|--------|-------------|
+| `command volume-up` | — | shared | Raise the output volume by one step |
+| `command volume-down` | — | shared | Lower the output volume by one step |
+| `command volume-mute` | — | shared | Mute or unmute the output |
+| `command media-play-pause` | — | shared | Play or pause what is playing |
+| `command media-next` | — | shared | Skip to the next track |
+| `command media-previous` | — | shared | Go back to the previous track |
+
+These are also available as hotkey actions in Settings.
 
 Overview is modal with respect to external commands. While it is open every IPC/external command except `toggle-overview` returns `ignored_overview`; `omniwmctl command toggle-overview` closes it onto the current selection, exactly like Escape, Enter, backdrop dismissal, or the configured physical Overview toggle.
 

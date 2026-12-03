@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -23,8 +23,6 @@ enum MonitorDescription: Equatable {
     }
 
     private func rankedMonitor(_ rank: Int, sortedMonitors: [Monitor], ranking: [OutputId]) -> Monitor? {
-        let order = MonitorRanking.roleOrder(ranking: ranking, sortedMonitors: sortedMonitors)
-        guard order.indices.contains(rank) else { return nil }
-        return order[rank]
+        MonitorRanking.monitor(atRole: rank, ranking: ranking, sortedMonitors: sortedMonitors)
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import CoreGraphics
@@ -22,21 +22,30 @@ final class DisplayConfigurationObserver: NSObject {
 
     private let debounceInterval: UInt64 = 100_000_000
 
-    init(monitorSampler: @escaping @MainActor () -> [Monitor] = { Monitor.current() }) {
+    init(initialMonitors: [Monitor], monitorSampler: @escaping @MainActor () -> [Monitor]) {
         self.monitorSampler = monitorSampler
         super.init()
-        updatePreviousMonitors(monitorSampler())
+        updatePreviousMonitors(initialMonitors)
 
-        NotificationCenter.default.addObserver(
+        for name in [NSApplication.didChangeScreenParametersNotification, .screenSafeApertureDidChange] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(screensDidChange),
+                name: name,
+                object: nil
+            )
+        }
+        DistributedNotificationCenter.default().addObserver(
             self,
             selector: #selector(screensDidChange),
-            name: NSApplication.didChangeScreenParametersNotification,
+            name: .menuBarHidingDidChange,
             object: nil
         )
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     func setEventHandler(_ handler: @escaping EventHandler) {
@@ -98,4 +107,8 @@ final class DisplayConfigurationObserver: NSObject {
     private func updatePreviousMonitors(_ monitors: [Monitor]) {
         previousMonitors = Dictionary(uniqueKeysWithValues: monitors.map { ($0.id, $0) })
     }
+}
+
+extension Notification.Name {
+    static let screenSafeApertureDidChange = Notification.Name("_NSScreenDidChangeSafeApertureNotification")
 }

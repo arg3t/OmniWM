@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
@@ -13,6 +13,73 @@ extension WMController {
 
     func resetMouseWarpTransientState() {
         mouseWarpHandler.resetTransientState()
+        pointerEdgeBarrier.reset()
+        publishPointerEdgeTopology()
+    }
+
+    func syncLiveDragPointerHold(active: Bool) {
+        guard !settings.pointer.enabled, hasStartedServices, shouldUseMouseWarp() else { return }
+        if active {
+            pointerEdgeBarrier.start()
+            publishPointerEdgeTopology()
+        } else {
+            pointerEdgeBarrier.stop()
+        }
+    }
+
+    var mouseWarpOwnsPointerEdgeTap: Bool {
+        settings.pointer.enabled && shouldUseMouseWarp()
+    }
+
+    func holdPointerForEdgeResize(_ hold: PointerEdgeBarrier.ResizeHold?) {
+        pointerEdgeBarrier.publishResizeHold(hold)
+        guard !mouseWarpOwnsPointerEdgeTap, hasStartedServices, !mouseEventHandler.isLiveColumnDragActive else {
+            return
+        }
+        if hold != nil {
+            pointerEdgeBarrier.start()
+            publishPointerEdgeTopology()
+        } else {
+            pointerEdgeBarrier.stop()
+        }
+    }
+
+    func publishPointerEdgeTopology() {
+        let monitors = workspaceManager.monitors
+        var topology = PointerEdgeTopology()
+        topology.isEnabled = isEnabled && (settings.pointer.enabled || pointerEdgeBarrier.isStarted)
+            && monitors.count > 1 && !mouseEventHandler.isInputSuppressed
+        topology.warpsPointer = settings.pointer.enabled
+        guard topology.isEnabled else {
+            pointerEdgeBarrier.publish(topology)
+            return
+        }
+        topology.margin = CGFloat(settings.pointer.margin)
+        topology.flipY = NSScreen.screens.first?.frame.maxY ?? 0
+        topology.monitors = monitors
+        if settings.pointer.constrainToArrangement, settings.monitors.routingMode == .custom {
+            topology.containment = MouseContainment(
+                layout: MonitorRouting.layout(for: monitors, in: settings.monitors.arrangements),
+                monitors: monitors
+            )
+        }
+        let fins = surfaceReconciler.pointerEdgeFinSpans()
+        let grid = workspaceManager.monitorRoutingGrid()
+        for monitor in monitors {
+            for direction in [Direction.left, .right, .up, .down] {
+                let side: ParkingEdgeMaskKey.Side = switch direction {
+                case .left: .left
+                case .right: .right
+                case .up: .top
+                case .down: .bottom
+                }
+                let target = workspaceManager.adjacentMonitor(from: monitor.id, direction: direction, grid: grid)
+                let fin = fins[ParkingEdgeMaskKey(monitorId: monitor.id, side: side)]
+                guard target != nil || fin != nil else { continue }
+                topology.edges[.init(monitorId: monitor.id, direction: direction)] = .init(target: target, finSpan: fin)
+            }
+        }
+        pointerEdgeBarrier.publish(topology)
     }
 
     func screen(for monitorId: Monitor.ID) -> NSScreen? {
@@ -30,7 +97,9 @@ extension WMController {
             return
         }
         guard let entry = workspaceManager.entry(for: token) else { return }
-        guard let frame = preferredFrame ?? AXWindowService.framePreferFast(entry.axRef) else { return }
+        guard let frame = preferredFrame ?? entry.axRef.flatMap(AXWindowService.framePreferFast)
+            ?? shellAppWindowManager.frame(for: token)
+        else { return }
 
         let center = frame.center
 

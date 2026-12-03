@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 
@@ -10,10 +10,16 @@ extension AXEventHandler {
 
     @discardableResult
     func dispatchAdmissionRetry(windowId: UInt32) -> Bool {
-        guard var state = admissionRetryStateByWindowId[windowId] else { return false }
+        guard var state = admissionRetryStateByWindowId[windowId], !state.exhausted else { return false }
+        switch state.trigger {
+        case .create,
+             .candidate:
+            if case .running = state.executionPhase { return true }
+        default: break
+        }
         if case .identityRebind = state.trigger {
             if case .running = state.executionPhase { return true }
-            guard !state.exhausted, !state.identityRebindTargetDestroyed,
+            guard !state.identityRebindTargetDestroyed,
                   let source = state.identityRebindSource
             else { return false }
             state.task?.cancel()
@@ -24,7 +30,9 @@ extension AXEventHandler {
                   oldestIdentityRebind(for: source.handle)?.key == windowId
             else { return true }
             guard let entry = controller?.workspaceManager.entry(for: source.handle),
-                  case let .identityRebind(_, newWindow, metadata, hints, constraints) = state.trigger
+                  let entryAXRef = entry.axRef,
+                  case let .identityRebind(_, newWindow, metadata, hints, constraints, minimizedAttribute) = state
+                      .trigger
             else {
                 cancelCreatedWindowRetry(windowId: windowId)
                 rejectDeferredReplacement(windowId: windowId)
@@ -32,11 +40,12 @@ extension AXEventHandler {
                 return true
             }
             state.trigger = .identityRebind(
-                oldWindow: AXManagedWindowIdentity(token: entry.token, axRef: entry.axRef),
+                oldWindow: AXManagedWindowIdentity(token: entry.token, axRef: entryAXRef),
                 newWindow: newWindow,
                 managedReplacementMetadata: metadata,
                 admissionHints: hints,
-                sizeConstraints: constraints
+                sizeConstraints: constraints,
+                minimizedAttribute: minimizedAttribute
             )
         }
         state.task?.cancel()
@@ -46,13 +55,10 @@ extension AXEventHandler {
             activeIdentityRebindsByHandle[source.handle] = executionOwner
         }
         state.executionPhase = .running(executionOwner)
+        state.rebindMinimization = nil
         state.task = nil
         admissionRetryStateByWindowId[windowId] = state
-        resumeAdmissionRetry(
-            windowId: windowId,
-            state: state,
-            executionOwner: executionOwner
-        )
+        resumeAdmissionRetry(windowId: windowId, state: state, executionOwner: executionOwner)
         return true
     }
 
@@ -97,20 +103,26 @@ extension AXEventHandler {
     ) {
         switch state.trigger {
         case .create:
-            processCreatedWindow(windowId: windowId)
+            processCreatedWindow(
+                windowId: windowId,
+                retryExecution: .init(
+                    windowId: windowId, generation: state.generation, executionOwner: executionOwner
+                )
+            )
         case let .candidate(token, axRef, placementOrigin):
             processCreatedWindow(
                 windowId: windowId,
                 fallbackToken: token,
                 fallbackAXRef: axRef,
                 placementOrigin: placementOrigin,
-                retryTrigger: state.trigger
+                retryTrigger: state.trigger,
+                retryExecution: .init(
+                    windowId: windowId, generation: state.generation, executionOwner: executionOwner
+                )
             )
         case let .focused(token, source, observationGeneration, callbackGeneration):
             let execution = AdmissionRetryExecution(
-                windowId: windowId,
-                generation: state.generation,
-                executionOwner: executionOwner
+                windowId: windowId, generation: state.generation, executionOwner: executionOwner
             )
             requestFocusedAdmissionFacts(
                 continuation: .init(
@@ -123,21 +135,39 @@ extension AXEventHandler {
             )
         case .identityRebind:
             resumeIdentityRebindRetry(state: state, executionOwner: executionOwner)
-        case let .ruleReevaluation(token, axRef):
-            let task = Task { @MainActor [weak self] in
-                guard let self, let controller = self.controller else { return }
-                let outcome = await controller.reevaluateWindowRules(for: [.window(token)])
-                self.finishRuleReevaluationRetry(
-                    execution: .init(windowId: windowId, generation: state.generation, executionOwner: executionOwner),
-                    identity: .init(token: token, axRef: axRef),
-                    reason: state.reason,
-                    stale: outcome.stale
-                )
-            }
-            var activeState = state
-            activeState.task = task
-            admissionRetryStateByWindowId[windowId] = activeState
+        case .ruleReevaluation:
+            resumeRuleReevaluationRetry(windowId: windowId, state: state, executionOwner: executionOwner)
         }
+    }
+
+    private func resumeRuleReevaluationRetry(windowId: UInt32, state: AdmissionRetryState, executionOwner: UInt64) {
+        guard case let .ruleReevaluation(token, axRef, authority) = state.trigger else { return }
+        let execution = AdmissionRetryExecution(
+            windowId: windowId,
+            generation: state.generation,
+            executionOwner: executionOwner
+        )
+        let task = Task { @MainActor [weak self] in
+            guard let self, let controller = self.controller else { return }
+            let wantsExplicitApply = self.retryStillWantsExplicitRuleApply(execution, authority: authority)
+            let outcome = await controller.reevaluateWindowRules(
+                for: [.window(token)],
+                context: wantsExplicitApply ? .explicitRuleApply : .automatic,
+                stillWantsExplicitApply: {
+                    self.retryStillWantsExplicitRuleApply(execution, authority: authority)
+                },
+                scriptRetryOwner: authority.scriptOwner
+            )
+            self.finishRuleReevaluationRetry(
+                execution: execution,
+                identity: .init(token: token, axRef: axRef),
+                reason: state.reason,
+                stale: outcome.stale
+            )
+        }
+        var activeState = state
+        activeState.task = task
+        admissionRetryStateByWindowId[windowId] = activeState
     }
 
     private func resumeIdentityRebindRetry(state: AdmissionRetryState, executionOwner: UInt64) {
@@ -146,7 +176,8 @@ extension AXEventHandler {
             newWindow,
             managedReplacementMetadata,
             admissionHints,
-            sizeConstraints
+            sizeConstraints,
+            minimizedAttribute
         ) = state.trigger else { return }
         guard let windowId = UInt32(exactly: newWindow.token.windowId) else { return }
         let task = Task { @MainActor [weak self] in
@@ -162,7 +193,8 @@ extension AXEventHandler {
                     newWindow: newWindow,
                     managedReplacementMetadata: managedReplacementMetadata,
                     admissionHints: admissionHints,
-                    sizeConstraints: sizeConstraints
+                    sizeConstraints: sizeConstraints,
+                    minimizedAttribute: minimizedAttribute
                 ),
                 execution: .init(windowId: windowId, generation: state.generation, executionOwner: executionOwner)
             )
@@ -186,7 +218,7 @@ extension AXEventHandler {
         guard var state = admissionRetryStateByWindowId[windowId],
               state.generation == generation,
               state.executionPhase == .running(executionOwner),
-              case let .ruleReevaluation(retryToken, retryAXRef) = state.trigger,
+              case let .ruleReevaluation(retryToken, retryAXRef, authority) = state.trigger,
               retryToken == token,
               CFEqual(retryAXRef.element, axRef.element)
         else {
@@ -196,12 +228,27 @@ extension AXEventHandler {
         state.executionPhase = .waiting
         if stale {
             admissionRetryStateByWindowId[windowId] = state
-            _ = scheduleTrackedTilingPromotionRetry(token: token, axRef: axRef, reason: reason)
+            _ = scheduleTrackedTilingPromotionRetry(token: token, axRef: axRef, reason: reason, authority: authority)
         } else {
             admissionRetryStateByWindowId[windowId] = state
             cancelCreatedWindowRetry(windowId: windowId)
             finishDeferredReplacementAfterTracking(windowId: windowId)
         }
+    }
+
+    private func retryStillWantsExplicitRuleApply(
+        _ execution: AdmissionRetryExecution, authority: WindowRuleRetryAuthority
+    ) -> Bool {
+        guard let state = admissionRetryStateByWindowId[execution.windowId],
+              state.generation == execution.generation,
+              state.executionPhase == .running(execution.executionOwner),
+              case let .ruleReevaluation(_, _, current) = state.trigger, current == authority
+        else { return false }
+        guard authority.isExplicit(in: controller) else {
+            downgradeExplicitRuleApplyRetry(windowId: Int(execution.windowId))
+            return false
+        }
+        return true
     }
 
     func requestFocusedAdmissionFacts(

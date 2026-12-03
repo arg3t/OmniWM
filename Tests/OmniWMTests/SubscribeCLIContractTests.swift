@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
 @testable import OmniWMCtl
@@ -76,8 +76,8 @@ final class SubscribeCLIContractTests: XCTestCase {
         XCTAssertTrue(
             CLIParser.usageText.contains("omniwmctl watch --all [--no-send-initial] [--reconnect] --exec <argv...>")
         )
-        for shell in CLIShell.allCases {
-            XCTAssertTrue(CLICompletionGenerator.script(for: shell).contains("--reconnect"), shell.rawValue)
+        for family in ["subscribe", "watch"] {
+            XCTAssertTrue(CLICompletionSelector.suggestions(words: ["omniwmctl", family, ""]).contains("--reconnect"))
         }
     }
 }

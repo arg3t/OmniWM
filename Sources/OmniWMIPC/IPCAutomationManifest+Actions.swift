@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import Foundation
+import OmniWMAutomation
 
 extension IPCAutomationManifest {
     public static let workspaceActionDescriptors: [IPCWorkspaceActionDescriptor] = [
@@ -26,38 +27,58 @@ extension IPCAutomationManifest {
         )
     ]
 
-    public static let windowActionDescriptors: [IPCWindowActionDescriptor] = [
-        .init(
-            path: "window focus <opaque-id>",
-            name: .focus,
-            summary: "Focus a managed window by session-scoped opaque id.",
-            arguments: ["opaque-id"]
-        ),
-        .init(
-            path: "window navigate <opaque-id>",
-            name: .navigate,
-            summary: "Navigate to a managed window by session-scoped opaque id.",
-            arguments: ["opaque-id"]
-        ),
-        .init(
-            path: "window summon-right <opaque-id>",
-            name: .summonRight,
-            summary: "Summon a managed window to the right of the focused window.",
-            arguments: ["opaque-id"]
-        ),
-        .init(
-            path: "window close <opaque-id>",
-            name: .close,
-            summary: "Close a managed window by session-scoped opaque id through its close button.",
-            arguments: ["opaque-id"]
-        ),
-        .init(
-            path: "window move-to-workspace <opaque-id> <workspace>",
-            name: .moveToWorkspace,
-            summary: "Move a managed window to a workspace by raw id or unambiguous display name without changing focus.",
-            arguments: ["opaque-id", "workspace"]
+    public static let windowActionDescriptors = IPCWindowActionForm.all.map { form in
+        IPCWindowActionDescriptor(
+            path: (["window", form.name.rawValue] + form.arguments.map { "<\($0.usagePlaceholder)>" })
+                .joined(separator: " "),
+            name: form.name,
+            summary: windowActionSummary(for: form.name),
+            arguments: form.arguments.map(\.rawValue)
         )
-    ]
+    }
+
+    private static func windowActionSummary(for name: IPCWindowActionName) -> String {
+        switch name {
+        case .focus:
+            "Focus a managed window by session-scoped opaque id."
+        case .navigate:
+            "Navigate to a managed window by session-scoped opaque id."
+        case .summonRight:
+            "Summon a managed window to the right of the focused window."
+        case .close:
+            "Close a managed window by session-scoped opaque id through its close button."
+        case .moveToWorkspace:
+            "Move a managed window to a workspace by raw id or unambiguous display name without changing focus."
+        case .moveColumnToFirst:
+            "Move the column containing a managed window to the first position without changing focus (Niri only)."
+        case .moveColumnToLast:
+            "Move the column containing a managed window to the last position without changing focus (Niri only)."
+        case .moveColumnToIndex:
+            "Move the column containing a managed window to a one-based column index without changing focus (Niri only)."
+        case .moveColumn:
+            "Move the column containing a managed window one step in a direction without changing focus (Niri only)."
+        case .toggleContainerFullPrimarySpan:
+            "Toggle full primary span for the column containing a managed window without changing focus (Niri only)."
+        case .setContainerPrimarySpan:
+            "Set the primary span of the column containing a managed window without changing focus (Niri only)."
+        case .setWindowPrimarySpan:
+            "Set the primary span of a managed window without changing focus (Niri only)."
+        case .cycleWindowPrimarySpan:
+            "Cycle the primary span preset of a managed window without changing focus (Niri only)."
+        case .setWindowSecondarySpan:
+            "Set the secondary span of a managed window within its column without changing focus (Niri only)."
+        case .resetWindowSecondarySpan:
+            "Reset the secondary span of a managed window within its column without changing focus (Niri only)."
+        case .cycleWindowSecondarySpan:
+            "Cycle the secondary span preset of a managed window without changing focus (Niri only)."
+        case .toggleColumnTabbed:
+            "Toggle tabbed display for the column containing a managed window without changing focus (Niri only)."
+        case .toggleFloating:
+            "Toggle a managed window between tiled and floating without changing focus."
+        case .assignToScratchpad:
+            "Assign a managed window to a numbered scratchpad slot, or release it when already there, without changing focus."
+        }
+    }
 
     public static let captureActionDescriptors: [IPCCaptureActionDescriptor] = [
         .init(
@@ -118,6 +139,15 @@ extension IPCAutomationManifest {
             flag: "--assign-to-workspace",
             summary: "Assign matching windows to a workspace name.",
             valuePlaceholder: "<name>"
+        ),
+        .init(
+            flag: "--assign-to-workspace-for-all-windows",
+            summary: "Apply the workspace assignment to every new matching window. Requires --assign-to-workspace."
+        ),
+        .init(
+            flag: "--scratchpad",
+            summary: "Join matching windows to a scratchpad slot from 1 to 10 when OmniWM starts managing them. Cannot be combined with --assign-to-workspace or --layout tile.",
+            valuePlaceholder: "<1-10>"
         ),
         .init(
             flag: "--initial-container-primary-span",
@@ -193,11 +223,28 @@ extension IPCAutomationManifest {
     }
 
     public static func workspaceActionDescriptors(matching actionWords: [String]) -> [IPCWorkspaceActionDescriptor] {
-        workspaceActionDescriptors
-            .sorted { $0.path < $1.path }
-            .filter { descriptor in
-                guard actionWords.count >= descriptor.actionWords.count else { return false }
-                return Array(actionWords.prefix(descriptor.actionWords.count)) == descriptor.actionWords
-            }
+        let catalog = workspaceActionDescriptors
+        var matches: [IPCWorkspaceActionDescriptor] = []
+        for index in catalog.indices
+            where actionWords.count >= catalog[index].actionWords.count
+            && actionWords.starts(with: catalog[index].actionWords)
+        {
+            matches.append(catalog[index])
+        }
+        matches.sort { $0.path < $1.path }
+        return matches
+    }
+}
+
+extension IPCWindowActionArgumentKind {
+    var usagePlaceholder: String {
+        switch self {
+        case .direction: IPCDirection.allCases.map(\.rawValue).joined(separator: "|")
+        case .cycleDirection: IPCCycleDirection.allCases.map(\.rawValue).joined(separator: "|")
+        case .windowID,
+             .workspace,
+             .number,
+             .sizeChange: rawValue
+        }
     }
 }

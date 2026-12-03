@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
@@ -120,7 +120,8 @@ final class NiriResizeViewportTests: XCTestCase {
                 gaps: fixture.gap,
                 orientation: .horizontal
             ),
-            state: &fixture.state
+            state: &fixture.state,
+            preservesCenteredView: true
         )
     }
 
@@ -140,12 +141,12 @@ final class NiriResizeViewportTests: XCTestCase {
             state: &fixture.state
         )
 
-        XCTAssertEqual(trailing.settledWidth, fixture.fullSpan, accuracy: 0.001)
-        XCTAssertEqual(trailing.cachedWidth, fixture.columnSpan, accuracy: 0.001)
-        XCTAssertEqual(fixture.state.viewOffset, -fixture.gap, accuracy: 0.001)
+        XCTAssertEqual(trailing.settledWidth, fixture.fullSpan)
+        XCTAssertEqual(trailing.cachedWidth, fixture.columnSpan)
+        XCTAssertEqual(fixture.state.viewOffset, -fixture.gap)
 
         XCTAssertFalse(applyRelayoutViewportPasses(&fixture))
-        XCTAssertEqual(fixture.state.viewOffset, -fixture.gap, accuracy: 0.001)
+        XCTAssertEqual(fixture.state.viewOffset, -fixture.gap)
     }
 
     func testIncreasingTrailingColumnPrimarySpanSurvivesRelayoutViewportPasses() throws {
@@ -167,11 +168,11 @@ final class NiriResizeViewportTests: XCTestCase {
 
         let grownSpan = (fixture.workingFrame.width - fixture.gap) * 0.6 - fixture.gap
         let expectedOffset = -(fixture.workingFrame.width - fixture.gap - grownSpan)
-        XCTAssertEqual(trailing.settledWidth, grownSpan, accuracy: 0.001)
-        XCTAssertEqual(fixture.state.viewOffset, expectedOffset, accuracy: 0.001)
+        XCTAssertEqual(trailing.settledWidth, grownSpan)
+        XCTAssertEqual(fixture.state.viewOffset, expectedOffset)
 
         XCTAssertFalse(applyRelayoutViewportPasses(&fixture))
-        XCTAssertEqual(fixture.state.viewOffset, expectedOffset, accuracy: 0.001)
+        XCTAssertEqual(fixture.state.viewOffset, expectedOffset)
     }
 
     func testCyclingTrailingColumnPrimarySpanSurvivesRelayoutViewportPasses() throws {
@@ -201,12 +202,11 @@ final class NiriResizeViewportTests: XCTestCase {
                 containers: fixture.columns,
                 gap: fixture.gap,
                 sizeKeyPath: \.settledWidth
-            ) + grownSpan,
-            accuracy: 0.001
+            ) + grownSpan
         )
 
         XCTAssertFalse(applyRelayoutViewportPasses(&fixture))
-        XCTAssertEqual(fixture.state.viewOffset, offsetAfterResize, accuracy: 0.001)
+        XCTAssertEqual(fixture.state.viewOffset, offsetAfterResize)
     }
 
     func testUntogglingFullPrimarySpanKeepsTrailingColumnRightAligned() throws {
@@ -224,7 +224,7 @@ final class NiriResizeViewportTests: XCTestCase {
             ),
             state: &fixture.state
         )
-        XCTAssertEqual(trailing.cachedWidth, fixture.fullSpan, accuracy: 0.001)
+        XCTAssertEqual(trailing.cachedWidth, fixture.fullSpan)
 
         fixture.engine.toggleContainerFullPrimarySpan(
             trailing,
@@ -238,12 +238,69 @@ final class NiriResizeViewportTests: XCTestCase {
             state: &fixture.state
         )
 
-        XCTAssertEqual(trailing.settledWidth, fixture.columnSpan, accuracy: 0.001)
-        XCTAssertEqual(trailing.cachedWidth, fixture.fullSpan, accuracy: 0.001)
-        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset, accuracy: 0.001)
+        XCTAssertEqual(trailing.settledWidth, fixture.columnSpan)
+        XCTAssertEqual(trailing.cachedWidth, fixture.fullSpan)
+        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset)
 
         XCTAssertFalse(applyRelayoutViewportPasses(&fixture))
-        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset, accuracy: 0.001)
+        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset)
+    }
+
+    func testFullSpanRestoresAnOffsetInAFittingStrip() {
+        var fixture = makeFixture(columnCount: 3)
+        let columns = fixture.columns
+        let span = fixture.workingFrame.width / CGFloat(columns.count + 1) - fixture.gap
+        for column in columns {
+            column.width = .fixed(span)
+            column.cachedWidth = span
+        }
+        let selectedIndex = columns.count / 2
+        let selected = columns[selectedIndex]
+        fixture.state.activeColumnIndex = selectedIndex
+        fixture.state.selectedNodeId = selected.windowNodes.first?.id
+        let stripSpan = CGFloat(columns.count) * (span + fixture.gap) - fixture.gap
+        let centeredStart = (stripSpan - fixture.workingFrame.width) / 2
+        fixture.state.jumpOffset(to: centeredStart - CGFloat(selectedIndex) * (span + fixture.gap))
+        let context = NiriInteractionContext(
+            workspaceId: fixture.workspaceId, motion: .disabled, workingFrame: fixture.workingFrame,
+            gaps: fixture.gap, orientation: .horizontal
+        )
+
+        fixture.engine.toggleContainerFullPrimarySpan(selected, context: context, state: &fixture.state)
+        fixture.engine.toggleContainerFullPrimarySpan(selected, context: context, state: &fixture.state)
+
+        XCTAssertEqual(fixture.viewStart(sizeKeyPath: \.settledWidth), centeredStart)
+    }
+
+    func testFullSpanRestoresLeadingOverscrollThroughAnimatedRelayout() throws {
+        var fixture = makeFixture(columnCount: 3)
+        let overscroll = NiriEdgeOverscroll.enabled(visibleFraction: 0.5)
+        fixture.engine.updateConfiguration(edgeOverscroll: overscroll)
+        let count = CGFloat(fixture.columns.count)
+        let stripSpan = count * fixture.columnSpan + (count - 1) * fixture.gap
+        let bounds = try XCTUnwrap(overscroll.bounds(
+            firstSpan: fixture.columnSpan, lastSpan: fixture.columnSpan, totalSpan: stripSpan,
+            viewportSpan: fixture.workingFrame.width, gap: fixture.gap
+        ))
+        let selected = fixture.columns[0]
+        fixture.state.activeColumnIndex = 0
+        fixture.state.selectedNodeId = selected.windowNodes.first?.id
+        fixture.state.jumpOffset(to: bounds.lowerBound)
+        fixture.state.preservesGestureOffset = true
+        let context = NiriInteractionContext(
+            workspaceId: fixture.workspaceId, motion: .disabled, workingFrame: fixture.workingFrame,
+            gaps: fixture.gap, orientation: .horizontal
+        )
+        fixture.engine.toggleContainerFullPrimarySpan(selected, context: context, state: &fixture.state)
+        let animated = NiriInteractionContext(
+            workspaceId: fixture.workspaceId, motion: .enabled, workingFrame: fixture.workingFrame,
+            gaps: fixture.gap, orientation: .horizontal
+        )
+        fixture.engine.toggleContainerFullPrimarySpan(selected, context: animated, state: &fixture.state)
+        XCTAssertTrue(selected.hasWidthAnimationRunning)
+        XCTAssertFalse(fixture.engine.correctViewportAfterColumnRemoval(context: animated, state: &fixture.state))
+        XCTAssertEqual(fixture.viewStart(sizeKeyPath: \.settledWidth), bounds.lowerBound)
+        XCTAssertTrue(fixture.state.preservesGestureOffset)
     }
 
     func testViewportClampStillCorrectsOffsetScrolledPastContent() throws {
@@ -262,6 +319,53 @@ final class NiriResizeViewportTests: XCTestCase {
                 state: &fixture.state
             )
         )
-        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset, accuracy: 0.001)
+        XCTAssertEqual(fixture.state.viewOffset, fixture.rightAlignedOffset)
+    }
+
+    func testCenteredFirstAndLastColumnsSurviveRelayoutViewportPasses() throws {
+        var fixture = makeFixture(columnCount: 3)
+        let context = NiriInteractionContext(
+            workspaceId: fixture.workspaceId,
+            motion: .disabled,
+            workingFrame: fixture.workingFrame,
+            gaps: fixture.gap,
+            orientation: .horizontal
+        )
+        let centeredOffset = -(fixture.workingFrame.width - fixture.columnSpan) / 2
+
+        for index in [0, fixture.columns.count - 1] {
+            fixture.state.activeColumnIndex = index
+            fixture.state.selectedNodeId = fixture.columns[index].windowNodes.first?.id
+            XCTAssertTrue(fixture.engine.centerColumn(context: context, state: &fixture.state))
+            XCTAssertEqual(fixture.state.viewOffset, centeredOffset)
+
+            XCTAssertFalse(applyRelayoutViewportPasses(&fixture))
+            XCTAssertEqual(fixture.state.viewOffset, centeredOffset)
+        }
+    }
+
+    func testRemovalFitsAutoCenteredColumnOnceItsOverflowingPairIsGone() throws {
+        var fixture = makeFixture(columnCount: 2, gap: 0, viewportWidth: 1_000)
+        fixture.engine.updateConfiguration(centerFocusedColumn: .onOverflow)
+        for (column, span) in zip(fixture.columns, [CGFloat(400), 600]) {
+            column.width = .fixed(span)
+            column.cachedWidth = span
+        }
+        fixture.state.activeColumnIndex = 1
+        fixture.state.jumpOffset(to: -200)
+
+        XCTAssertTrue(
+            fixture.engine.correctViewportAfterColumnRemoval(
+                context: .init(
+                    workspaceId: fixture.workspaceId,
+                    motion: .disabled,
+                    workingFrame: fixture.workingFrame,
+                    gaps: fixture.gap,
+                    orientation: .horizontal
+                ),
+                state: &fixture.state
+            )
+        )
+        XCTAssertEqual(fixture.viewStart(sizeKeyPath: \.settledWidth), 0)
     }
 }

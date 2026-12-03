@@ -1,91 +1,220 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
 import OmniWMIPC
 
 extension WMController {
+    func makeFootQuickAccessTerminal() -> FootQuickAccessTerminal {
+        let terminal = FootQuickAccessTerminal(
+            environment: .live,
+            socketPath: FootQuickAccessTerminal.defaultSocketPath(),
+            context: { [weak self] in self?.footQuakeControlContext() }
+        )
+        terminal.onToggleFailure = { [weak self] problem in
+            self?.presentQuakeTerminalFailure(
+                title: String(localized: "foot Quake Terminal Unavailable"),
+                message: problem.message
+            )
+        }
+        return terminal
+    }
+
+    func makeKittyQuickAccessTerminal() -> KittyQuickAccessTerminal {
+        let terminal = KittyQuickAccessTerminal(
+            environment: .live,
+            socketPath: KittyQuickAccessTerminal.defaultSocketPath(),
+            context: { [weak self] in self?.kittyQuakeControlContext() }
+        )
+        terminal.onToggleFailure = { [weak self] problem in
+            self?.presentQuakeTerminalFailure(
+                title: String(localized: "Kitty Quake Terminal Unavailable"),
+                message: problem.message
+            )
+        }
+        return terminal
+    }
+
+    func handleWindowSwitcherAction(_ action: WindowSwitcherAction, generation: UInt64) {
+        if case .begin = action {
+            guard settings.windowSwitcher.enabled else { return }
+            windowSwitcherController.handle(action, generation: generation)
+        } else {
+            windowSwitcherControllerStorage?.handle(action, generation: generation)
+        }
+    }
+
+    func updateWindowSwitcherSettings() {
+        hotkeys.configureWindowSwitcher(settings.windowSwitcher.export())
+        refreshHotkeyFailureSnapshots()
+        guard !settings.windowSwitcher.enabled else { return }
+        windowSwitcherControllerStorage?.shutdown()
+        windowSwitcherControllerStorage = nil
+    }
+
     func invalidateOverviewDeferredActionsForServiceStop() {
         windowActionHandlerStorage?.invalidateOverviewDeferredActionsForServiceStop()
     }
 
-    func setPreventSleepEnabled(_ enabled: Bool) {
-        if enabled {
-            SleepPreventionManager.shared.preventSleep()
-        } else {
-            SleepPreventionManager.shared.allowSleep()
+    func setPreventSleepEnabled(_ enabled: Bool, manager: SleepPreventionManager = .shared) {
+        guard enabled != manager.awake.indefinite else { return }
+        manager.perform(enabled ? .on : .off)
+    }
+
+    func performKeepAwake(_ command: ShellAwakeCommand, manager: SleepPreventionManager = .shared) {
+        manager.perform(command)
+        if settings.preventSleepEnabled != manager.awake.indefinite {
+            settings.preventSleepEnabled = manager.awake.indefinite
         }
     }
 
-    func toggleHiddenBarPanel() {
+    func toggleHiddenBarPanel(on monitorId: Monitor.ID? = nil, attachment: PopupAttachment? = nil) {
         statusBarController?.dismissPanel()
-        hiddenBarController.togglePanel(placement: hiddenBarPanelPlacement())
-    }
-
-    private func hiddenBarPanelPlacement() -> HiddenBarPanelPlacement? {
-        let monitors = workspaceManager.monitors
-        guard let monitor = currentMouseLocation().monitorApproximation(in: monitors)
-            ?? monitors.first(where: \.isMain) ?? monitors.first
-        else { return nil }
-        let resolved = settings.workspaceBar.resolved(for: monitor)
-        return HiddenBarPanelPlacement(
-            anchor: HiddenBarPanelController.panelAnchor(
-                monitor: monitor,
-                resolved: resolved,
-                barVisible: isWorkspaceBarVisible(on: monitor, resolved: resolved)
-            ),
-            visibleFrame: monitor.visibleFrame
+        hiddenBarController.toggleDrawer(
+            on: hiddenBarMonitor(on: monitorId)?.id,
+            placement: hiddenBarPanelPlacement(on: monitorId, attachment: attachment)
         )
     }
 
-    func hiddenBarFallbackIconPlacements() -> [HiddenBarFallbackIconPlacement] {
-        workspaceManager.monitors.map { monitor in
-            let resolved = settings.workspaceBar.resolved(for: monitor)
-            return HiddenBarFallbackIconPlacement(
-                monitorId: monitor.id,
-                frame: HiddenBarFallbackIconController.iconFrame(
-                    monitor: monitor,
-                    barVisible: isWorkspaceBarVisible(on: monitor, resolved: resolved),
-                    barFrame: workspaceBarManager.primaryBarFrame(on: monitor.id)
-                )
-            )
-        }
+    private func hiddenBarMonitor(on monitorId: Monitor.ID?) -> Monitor? {
+        let monitors = workspaceManager.monitors
+        return monitors.first(where: { $0.id == monitorId })
+            ?? currentMouseLocation().monitorApproximation(in: monitors)
+            ?? monitors.first(where: \.isMain) ?? monitors.first
     }
 
-    func setHiddenBarEnabled(_ enabled: Bool) {
-        hiddenBarController.setEnabled(enabled)
+    private func hiddenBarPanelPlacement(
+        on monitorId: Monitor.ID?,
+        attachment: PopupAttachment?
+    ) -> HiddenBarPanelPlacement? {
+        guard let monitor = hiddenBarMonitor(on: monitorId) else { return nil }
+        if let attachment {
+            return HiddenBarPanelPlacement(attachment: attachment, visibleFrame: monitor.visibleFrame)
+        }
+        let resolved = settings.workspaceBar.resolved(for: monitor)
+        if isWorkspaceBarVisible(on: monitor, resolved: resolved),
+           let placement = workspaceBarManager.hiddenBarPanelPlacement(on: monitor.id)
+        {
+            return placement
+        }
+        return HiddenBarPanelPlacement(
+            attachment: PopupAttachment(
+                anchor: CGPoint(x: monitor.frame.midX, y: monitor.visibleFrame.maxY)
+            ),
+            visibleFrame: monitor.visibleFrame
+        )
     }
 
     func updateHiddenBarSettings() {
         hiddenBarController.applySettings()
     }
 
-    func detectMenuBarApps() async -> [DetectedMenuBarApp] {
-        await hiddenBarController.detectMenuBarApps()
-    }
-
-    func hiddenBarDisplayName(for bundleID: String) -> String {
-        hiddenBarController.displayName(for: bundleID)
+    func hiddenBarSystemSettingsAllowance() -> [String: Bool] {
+        hiddenBarController.systemSettingsAllowance()
     }
 
     func setQuakeTerminalEnabled(_ enabled: Bool) {
-        if enabled {
-            quakeTerminalController.setup()
-        } else {
-            quakeTerminalController.cleanup()
-        }
+        applyQuakeTerminalSelection(enabled ? settings.quakeTerminal.provider : nil)
         updateHotkeyBindings(settings.hotkeyBindings)
     }
 
-    func toggleQuakeTerminal() {
+    func setQuakeTerminalProvider(_ provider: QuakeTerminalProvider) {
         guard settings.quakeTerminal.enabled else { return }
-        quakeTerminalController.toggle()
+        applyQuakeTerminalSelection(provider)
+    }
+
+    private func applyQuakeTerminalSelection(_ selection: QuakeTerminalProvider?) {
+        let previous = appliedQuakeTerminalSelection
+        appliedQuakeTerminalSelection = selection
+        if previous != selection {
+            switch previous {
+            case .kitty: kittyQuickAccessTerminal.hide()
+            case .foot: footQuickAccessTerminal.hide()
+            case .ghostty,
+                 nil: break
+            }
+        }
+        switch selection {
+        case nil:
+            quakeTerminalController.cleanup()
+        case .ghostty:
+            quakeTerminalController.setup()
+            if previous == .kitty || previous == .foot {
+                reloadQuakeTerminalAppearance()
+            }
+        case .kitty:
+            guard previous != .kitty else { return }
+            quakeTerminalController.hideForProviderSwitch()
+            kittyQuickAccessTerminal.activate()
+            applyKittyQuakeSettings()
+        case .foot:
+            guard previous != .foot else { return }
+            quakeTerminalController.hideForProviderSwitch()
+            footQuickAccessTerminal.activate()
+        }
+    }
+
+    func toggleQuakeTerminal() {
+        switch appliedQuakeTerminalSelection {
+        case .ghostty:
+            quakeTerminalController.toggle()
+        case .kitty:
+            kittyQuickAccessTerminal.toggle()
+        case .foot:
+            footQuickAccessTerminal.toggle()
+        case nil:
+            return
+        }
+    }
+
+    func externalQuakeDisplay() -> ExternalQuakeDisplay? {
+        guard let monitor = ExternalQuakeDisplay.monitor(at: currentMouseLocation(), in: workspaceManager.monitors)
+        else { return nil }
+        return ExternalQuakeDisplay(monitor: monitor, topBarBottom: workspaceBarManager.topBarBottom(on: monitor.id))
+    }
+
+    func kittyQuakeControlContext() -> KittyQuakeControlContext? {
+        externalQuakeDisplay().map { KittyQuakeControlContext(settings: settings.quakeTerminal.kitty, display: $0) }
+    }
+
+    func footQuakeControlContext() -> FootQuakeControlContext? {
+        let animationDuration = motionPolicy.animationsEnabled ? settings.quakeTerminal.animationDuration : 0
+        return externalQuakeDisplay()?.panelArea.map {
+            FootQuakeControlContext(
+                settings: settings.quakeTerminal.foot,
+                area: $0,
+                animationDuration: animationDuration
+            )
+        }
+    }
+
+    func applyKittyQuakeSettings() {
+        guard appliedQuakeTerminalSelection == .kitty else { return }
+        kittyQuickAccessTerminal.applySettings()
     }
 
     func reapplyQuakeTerminalGeometryForMonitorChange() {
-        guard settings.quakeTerminal.enabled else { return }
+        guard appliedQuakeTerminalSelection == .ghostty else { return }
         quakeTerminalController.applyGeometryToVisibleWindow()
+    }
+
+    func reloadQuakeTerminalAppearance() {
+        guard appliedQuakeTerminalSelection == .ghostty else { return }
+        quakeTerminalController.applyGeometryToVisibleWindow()
+        quakeTerminalController.reloadOpacityConfig()
+        quakeTerminalController.reloadBackgroundBlur()
+    }
+
+    func presentQuakeTerminalFailure(title: String, message: String) {
+        Task { @MainActor in
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: String(localized: "OK"))
+            _ = alert.runModal()
+        }
     }
 
     func reloadQuakeTerminalOpacity() {
@@ -102,34 +231,16 @@ extension WMController {
 
     func toggleSystemStats() {
         let monitors = workspaceManager.monitors
-        let target = SystemStatsPopupController.targetMonitor(
-            pointer: NSEvent.mouseLocation.monitorApproximation(in: monitors),
-            main: monitors.first(where: \.isMain),
-            monitors: monitors
-        ) { workspaceBarManager.statsAnchor(on: $0) != nil }
-        guard let target else { return }
-        toggleSystemStatsFromBar(on: target.id)
+        let pointer = NSEvent.mouseLocation.monitorApproximation(in: monitors)
+        let main = monitors.first(where: \.isMain)
+        _ = workspaceBarManager.toggleShellSystemStats(preferring: [pointer, main].compactMap(\.self) + monitors)
     }
 
-    func toggleSystemStatsFromBar(on monitorId: Monitor.ID) {
-        guard let monitor = workspaceManager.monitors.first(where: { $0.id == monitorId }),
-              let anchor = workspaceBarManager.statsAnchor(on: monitorId)
-        else {
-            return
-        }
-        systemStatsPopupController.toggle(
-            anchor: anchor,
-            monitorId: monitorId,
-            screenVisibleFrame: monitor.visibleFrame
-        )
-    }
-
-    func dismissSystemStatsPopup(anchoredTo monitorId: Monitor.ID) {
-        systemStatsPopupController.dismissIfAnchored(to: monitorId)
-    }
-
-    func openCommandPalette() {
-        commandPaletteController.toggle(wmController: self)
+    func openCommandPalette(mode: CommandPaletteMode? = nil) {
+        #if OMNIWM_CONFIG_CALLBACK_TRACE
+            ConfigScriptLatencyTrace.mark(.nativeCommand)
+        #endif
+        commandPaletteController.toggle(wmController: self, mode: mode)
     }
 
     func clipboardPaletteItems() -> [ClipboardPaletteItem] {
@@ -173,6 +284,10 @@ extension WMController {
         windowActionHandler.openMenuAnywhere()
     }
 
+    func openSettings() {
+        settingsWindowController.show(settings: settings, controller: self)
+    }
+
     @discardableResult
     func navigateToCommandPaletteWindow(_ handle: WindowHandle) -> Bool {
         windowActionHandler.navigateToExplicitlySelectedWindow(handle: handle)
@@ -197,6 +312,7 @@ extension WMController {
     func setOverviewEnabled(_ enabled: Bool) {
         if settings.overview.enabled != enabled {
             settings.overview.enabled = enabled
+            guard settings.overview.enabled == enabled else { return }
         }
         if !enabled {
             windowActionHandlerStorage?.releaseOverviewController()
@@ -213,6 +329,6 @@ extension WMController {
     }
 
     func isOverviewOpen() -> Bool {
-        windowActionHandler.isOverviewOpen()
+        windowActionHandlerStorage?.isOverviewOpen() ?? false
     }
 }

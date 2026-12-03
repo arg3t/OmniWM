@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -22,6 +22,7 @@ struct AppAXWindowEnumerationOperation: Sendable {
     let pid: pid_t
     let axApp: ThreadGuardedValue<AXUIElement>
     let state: AppAXWindowOperationState
+    let retryRaiseBinding: AppAXRetryRaiseBinding
     let inspectionContext: AXWindowInspectionContext
     let includedWindowIds: Set<Int>?
     let enumerationCallbackGeneration: UInt64
@@ -61,7 +62,7 @@ struct AppAXWindowEnumerationOperation: Sendable {
                 with: enumeration.newWindows,
                 windows: state.windows,
                 bindingGeneration: enumerationBindingGeneration,
-                windowBindingEpoch: state.windowBindingEpoch
+                windowBindingEpoch: state.windowBindingEpoch, retryRaiseBinding: retryRaiseBinding
             ) else { throw CancellationError() }
         }
         if let observer {

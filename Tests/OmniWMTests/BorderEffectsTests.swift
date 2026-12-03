@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 @testable import OmniWM
 import XCTest
@@ -8,9 +8,15 @@ import XCTest
 final class BorderEffectsTests: XCTestCase {
     private let target = CGRect(x: 16, y: 16, width: 100, height: 80)
 
-    private func makePanel() throws -> BorderLayerPanel {
-        guard let panel = BorderLayerPanel(frame: CGRect(x: 0, y: 0, width: 164, height: 144)) else {
-            throw XCTSkip("Native rim bridge is unavailable in this environment")
+    private func makePanel(nativeRim: Bool = true) throws -> BorderLayerPanel {
+        guard let panel = BorderLayerPanel(
+            frame: CGRect(x: 0, y: 0, width: 164, height: 144), prefersNativeRim: nativeRim
+        ) else {
+            throw MissingTestPrerequisite("Border layer panel is unavailable in this environment")
+        }
+        guard panel.usesNativeRim == nativeRim else {
+            panel.close()
+            throw MissingTestPrerequisite("Native rim bridge is unavailable in this environment")
         }
         return panel
     }
@@ -52,11 +58,43 @@ final class BorderEffectsTests: XCTestCase {
 
     func testSolidKeepsRimVisibleAndHidesGradient() throws {
         let panel = try makePanel()
+        defer { panel.close() }
         updateEffects(panel, geometry: geometry(width: 4, padding: 0), gradient: false, glowOpacity: 0)
-
         XCTAssertEqual(panel.borderLayer.rimOpacity, 1)
         XCTAssertTrue(panel.gradientStrokeLayer.isHidden)
-        XCTAssertNil(panel.gradientRingMaskLayer.path)
+        XCTAssertTrue(panel.glowColorLayer.isHidden)
+
+        updateEffects(panel, geometry: geometry(width: 4, padding: 12), gradient: true, glowOpacity: 0.6)
+        XCTAssertEqual(panel.borderLayer.rimOpacity, 0)
+        XCTAssertFalse(panel.gradientStrokeLayer.isHidden)
+        XCTAssertFalse(panel.glowColorLayer.isHidden)
+
+        updateEffects(panel, geometry: geometry(width: 4, padding: 0), gradient: false, glowOpacity: 0)
+        XCTAssertEqual(panel.borderLayer.rimOpacity, 1)
+        XCTAssertTrue(panel.gradientStrokeLayer.isHidden)
+        XCTAssertTrue(panel.glowColorLayer.isHidden)
+    }
+
+    func testSolidDrawsTheGradientRingShapeWithoutTheNativeRim() throws {
+        let panel = try makePanel(nativeRim: false)
+        defer { panel.close() }
+        let geometry = geometry(width: 4, padding: 0)
+        let base = BorderLayerPanel.cgColor(config(gradient: false, glowOpacity: 0).color)
+        let outerCorner = CGPoint(x: 0.1, y: 0.1)
+        let center = CGPoint(x: geometry.targetFrame.midX, y: geometry.targetFrame.midY)
+
+        updateEffects(panel, geometry: geometry, gradient: false, glowOpacity: 0)
+        XCTAssertNil(panel.borderLayer.superlayer)
+        XCTAssertFalse(panel.gradientStrokeLayer.isHidden)
+        XCTAssertEqual(panel.gradientStrokeLayer.colors as? [CGColor], [base, base])
+        let solidPath = try XCTUnwrap(panel.gradientRingMaskLayer.path)
+        XCTAssertFalse(solidPath.contains(outerCorner, using: .evenOdd))
+        XCTAssertTrue(solidPath.contains(CGPoint(x: geometry.targetFrame.midX, y: 2), using: .evenOdd))
+        XCTAssertFalse(solidPath.contains(center, using: .evenOdd))
+
+        updateEffects(panel, geometry: geometry, gradient: true, glowOpacity: 0)
+        XCTAssertEqual(panel.gradientRingMaskLayer.path, solidPath)
+        XCTAssertNotEqual(panel.gradientStrokeLayer.colors as? [CGColor], [base, base])
     }
 
     func testGlowInstallsBandMask() throws {
@@ -67,18 +105,17 @@ final class BorderEffectsTests: XCTestCase {
         XCTAssertEqual(panel.glowMaskLayer.sublayers?.count, 12)
     }
 
-    func testNoGlowHidesColorLayer() throws {
-        let panel = try makePanel()
-        updateEffects(panel, geometry: geometry(width: 4, padding: 0), gradient: false, glowOpacity: 0)
-
-        XCTAssertTrue(panel.glowColorLayer.isHidden)
-    }
-
     func testGlowBandCountCapsAtMaximum() throws {
-        let panel = try makePanel()
-        updateEffects(panel, geometry: geometry(width: 4, padding: 48), gradient: false, glowOpacity: 0.6)
-
-        XCTAssertEqual(panel.glowMaskLayer.sublayers?.count, 48)
+        for scale: CGFloat in [1, 2] {
+            let panel = try makePanel()
+            defer { panel.close() }
+            let config = config(gradient: false, glowOpacity: 0.6)
+            panel.updateEffects(
+                geometry: geometry(width: 4, padding: 48), cornerRadii: WindowCornerRadii(uniform: 9),
+                config: config, baseColor: BorderLayerPanel.cgColor(config.color), scale: scale
+            )
+            XCTAssertEqual(panel.glowMaskLayer.sublayers?.count, 48)
+        }
     }
 
     func testGlowColorOverrideWinsOverGradient() throws {

@@ -1,10 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 import Foundation
+import OmniWMLayerCorners
 
 extension SkyLight {
+    private struct WindowBoundsQuery: Sendable {
+        let windowIds: [UInt32]
+        let windowQueryWindows: SkyLightQueryFunctions.WindowQueryWindowsFunc
+        let windowQueryResultCopyWindows: SkyLightQueryFunctions.WindowQueryResultCopyWindowsFunc
+        let windowIteratorAdvance: SkyLightQueryFunctions.WindowIteratorAdvanceFunc
+        let windowIteratorGetWindowID: SkyLightQueryFunctions.WindowIteratorGetWindowIDFunc
+        let windowIteratorGetBounds: SkyLightQueryFunctions.WindowIteratorGetBoundsFunc
+
+        nonisolated func read(connectionId cid: Int32) -> [UInt32: CGRect]? {
+            guard cid != 0 else { return nil }
+            let windowNumbers = windowIds.map { NSNumber(value: $0) } as CFArray
+            guard let query = windowQueryWindows(cid, windowNumbers, 0)?.takeRetainedValue(),
+                  let iterator = windowQueryResultCopyWindows(query)?.takeRetainedValue()
+            else { return nil }
+            var bounds: [UInt32: CGRect] = [:]
+            bounds.reserveCapacity(windowIds.count)
+            while windowIteratorAdvance(iterator) {
+                bounds[windowIteratorGetWindowID(iterator)] = windowIteratorGetBounds(iterator)
+            }
+            return bounds
+        }
+    }
+
+    func queryWindowBounds(_ windowId: UInt32) -> CGRect? {
+        queryWindowBounds([windowId])[windowId]
+    }
+
+    func queryWindowBounds(_ windowIds: [UInt32]) -> [UInt32: CGRect] {
+        let query = WindowBoundsQuery(
+            windowIds: windowIds,
+            windowQueryWindows: queries.windowQueryWindows,
+            windowQueryResultCopyWindows: queries.windowQueryResultCopyWindows,
+            windowIteratorAdvance: queries.windowIteratorAdvance,
+            windowIteratorGetWindowID: queries.windowIteratorGetWindowID,
+            windowIteratorGetBounds: queries.windowIteratorGetBounds
+        )
+        return immediateQueryConnection()?.performNow { query.read(connectionId: $0) }
+            ?? query.read(connectionId: getMainConnectionID())
+            ?? [:]
+    }
+
     private struct WindowInfoQuery: Sendable {
         let windowIds: Set<UInt32>
         let windowQueryWindows: SkyLightQueryFunctions.WindowQueryWindowsFunc
@@ -17,17 +59,14 @@ extension SkyLight {
         let windowIteratorGetTags: SkyLightQueryFunctions.WindowIteratorGetTagsFunc
         let windowIteratorGetAttributes: SkyLightQueryFunctions.WindowIteratorGetAttributesFunc
         let windowIteratorGetParentID: SkyLightQueryFunctions.WindowIteratorGetParentIDFunc
+        let includeOrderedIn: Bool
 
         nonisolated func read(connectionId cid: Int32) -> [UInt32: WindowServerInfo]? {
             guard !windowIds.isEmpty else { return [:] }
-            guard cid != 0,
-                  let windowCount = UInt32(exactly: windowIds.count)
-            else {
-                return nil
-            }
+            guard cid != 0 else { return nil }
 
             let windowNumbers = windowIds.map { NSNumber(value: $0) } as CFArray
-            guard let query = windowQueryWindows(cid, windowNumbers, windowCount)?.takeRetainedValue()
+            guard let query = windowQueryWindows(cid, windowNumbers, 0)?.takeRetainedValue()
             else { return nil }
             guard let iterator = windowQueryResultCopyWindows(query)?.takeRetainedValue() else { return nil }
 
@@ -36,21 +75,23 @@ extension SkyLight {
             while windowIteratorAdvance(iterator) {
                 let windowId = windowIteratorGetWindowID(iterator)
                 guard windowIds.contains(windowId) else { continue }
+                let attributes = windowIteratorGetAttributes(iterator)
                 windowInfoById[windowId] = WindowServerInfo(
                     id: windowId,
                     pid: windowIteratorGetPID(iterator),
                     level: windowIteratorGetLevel(iterator),
                     frame: windowIteratorGetBounds(iterator),
                     tags: windowIteratorGetTags(iterator),
-                    attributes: windowIteratorGetAttributes(iterator),
-                    parentId: windowIteratorGetParentID(iterator)
+                    attributes: attributes,
+                    parentId: windowIteratorGetParentID(iterator),
+                    isOrderedIn: includeOrderedIn ? (attributes & 0x2) != 0 : nil
                 )
             }
             return windowInfoById
         }
     }
 
-    private func windowInfoQuery(_ windowIds: Set<UInt32>) -> WindowInfoQuery {
+    private func windowInfoQuery(_ windowIds: Set<UInt32>, includeOrderedIn: Bool = false) -> WindowInfoQuery {
         WindowInfoQuery(
             windowIds: windowIds,
             windowQueryWindows: queries.windowQueryWindows,
@@ -62,7 +103,8 @@ extension SkyLight {
             windowIteratorGetBounds: queries.windowIteratorGetBounds,
             windowIteratorGetTags: queries.windowIteratorGetTags,
             windowIteratorGetAttributes: queries.windowIteratorGetAttributes,
-            windowIteratorGetParentID: queries.windowIteratorGetParentID
+            windowIteratorGetParentID: queries.windowIteratorGetParentID,
+            includeOrderedIn: includeOrderedIn
         )
     }
 
@@ -73,12 +115,70 @@ extension SkyLight {
         } succeeded: { $0 != nil }
     }
 
-    func queryWindowInfoDeferred(windowIds: Set<UInt32>) async throws -> [UInt32: WindowServerInfo]? {
+    func onScreenWindowRanksFrontToBack() -> [UInt32: Int] {
+        guard let windows = omniwm_copy_on_screen_window_ids() else { return [:] }
+        let count = CFArrayGetCount(windows)
+        var ranks: [UInt32: Int] = [:]
+        ranks.reserveCapacity(count)
+        for rank in 0 ..< count {
+            let value = CFArrayGetValueAtIndex(windows, rank)
+            guard let id = UInt32(exactly: UInt(bitPattern: value)), ranks[id] == nil else { continue }
+            ranks[id] = rank
+        }
+        return ranks
+    }
+
+    func hasOverlappingWindowsAbove(_ windowId: UInt32, among candidates: Set<UInt32>) -> Bool? {
+        MainThreadAXSpanTrace.measure(.focusCoverageQuery, windowId: Int(windowId), count: candidates.count) {
+            guard let windows = CGWindowListCopyWindowInfo(
+                [.optionOnScreenAboveWindow, .optionIncludingWindow], windowId
+            ) as? [[String: Any]] else { return nil as Bool? }
+            return Self.hasOverlappingWindowsAbove(windowId, among: candidates, in: windows)
+        } succeeded: { $0 != nil }
+    }
+
+    static func hasOverlappingWindowsAbove(
+        _ windowId: UInt32,
+        among candidates: Set<UInt32>,
+        in windows: [[String: Any]]
+    ) -> Bool? {
+        guard let targetIndex = windows.firstIndex(where: { $0[kCGWindowNumber as String] as? UInt32 == windowId }),
+              let targetBounds = windows[targetIndex][kCGWindowBounds as String] as? [String: Any],
+              let targetFrame = CGRect(dictionaryRepresentation: targetBounds as CFDictionary)
+        else { return nil }
+        for window in windows[..<targetIndex] {
+            guard let candidateId = window[kCGWindowNumber as String] as? UInt32,
+                  candidates.contains(candidateId)
+            else { continue }
+            guard let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+            else { return nil }
+            let overlap = targetFrame.intersection(frame)
+            if !overlap.isNull, overlap.width > 4, overlap.height > 4 {
+                return true
+            }
+        }
+        return false
+    }
+
+    func queryWindowInfoDeferred(
+        windowIds: Set<UInt32>,
+        includeOrderedIn: Bool = false
+    ) async throws -> [UInt32: WindowServerInfo]? {
         try Task.checkCancellation()
         guard !windowIds.isEmpty else { return [:] }
         guard let connection = windowInfoConnection() else { return nil }
-        let query = windowInfoQuery(windowIds)
+        let query = windowInfoQuery(windowIds, includeOrderedIn: includeOrderedIn)
         return try await connection.perform { query.read(connectionId: $0) }
+    }
+
+    func queryWindowInfoOffMainConnection(_ windowId: UInt32) -> WindowServerInfo? {
+        let query = windowInfoQuery([windowId])
+        let infos = MainThreadAXSpanTrace.measure(.windowServerQuery, windowId: Int(windowId), count: 1) {
+            immediateQueryConnection()?.performNow { query.read(connectionId: $0) }
+        } succeeded: { $0 != nil }
+        guard let infos else { return queryWindowInfo(windowId) }
+        return infos[windowId]
     }
 
     func queryAllVisibleWindows() -> [WindowServerInfo] {
@@ -140,7 +240,7 @@ extension SkyLight {
             let widNumber = CFNumberCreate(nil, .sInt32Type, &widValue)!
             let windowArray = [widNumber] as CFArray
 
-            guard let query = queries.windowQueryWindows(cid, windowArray, 1)?.takeRetainedValue() else { return nil }
+            guard let query = queries.windowQueryWindows(cid, windowArray, 0)?.takeRetainedValue() else { return nil }
             guard let iterator = queries.windowQueryResultCopyWindows(query)?.takeRetainedValue() else { return nil }
             guard queries.windowIteratorAdvance(iterator) else { return nil }
 

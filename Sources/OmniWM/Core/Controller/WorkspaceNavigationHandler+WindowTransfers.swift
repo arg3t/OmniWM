@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Foundation
+import OmniWMAutomation
 import OmniWMIPC
 
 extension WorkspaceNavigationHandler {
@@ -13,36 +14,52 @@ extension WorkspaceNavigationHandler {
 
     @discardableResult
     func moveFocusedWindow(toWorkspaceSlot slot: Int) -> Bool {
+        moveFocusedWindowToWorkspaceSlot(slot) == .executed
+    }
+
+    func moveFocusedWindowToWorkspaceSlot(_ slot: Int) -> ExternalCommandResult {
+        guard slot >= 1 else { return .invalidArguments }
         guard let controller,
               let token = controller.workspaceManager.selectedManagedToken,
-              let targetWorkspace = workspaceSlot(slot),
-              controller.workspaceManager.workspace(for: token) != targetWorkspace.id
-        else { return false }
+              let targetWorkspace = workspaceSlot(slot)
+        else { return .notFound }
+        guard controller.workspaceManager.workspace(for: token) != targetWorkspace.id else { return .noChange }
         if case .changed = commitWindowMove(handle: WindowHandle(id: token), toWorkspaceId: targetWorkspace.id) {
-            return true
+            return .executed
         }
-        return false
+        return .workspaceStateConflict
     }
 
     private func transferWindowFromSourceEngine(
         token: WindowToken,
         from sourceWsId: WorkspaceDescriptor.ID?,
-        to targetWsId: WorkspaceDescriptor.ID
+        to targetWsId: WorkspaceDescriptor.ID,
+        placement: NiriColumnPlacement?
     ) -> WindowTransferResult {
         guard let controller else { return WindowTransferResult(succeeded: false, newSourceFocusToken: nil) }
         let transfer = WindowEngineTransfer(
             token: token,
             sourceWorkspaceId: sourceWsId,
             targetWorkspaceId: targetWsId,
+            placement: placement,
             controller: controller
         )
         var progress = WindowEngineTransferProgress()
         if controller.workspaceManager.windowMode(for: token) == .floating {
             controller.reassignManagedWindow(token, to: targetWsId)
+            relocateFloatingWindow(token, to: targetWsId, controller: controller)
             if let sourceWsId {
                 recordLayoutOperation(.windowMovedToWorkspace(token: token, to: targetWsId), in: sourceWsId)
             }
             return WindowTransferResult(succeeded: true, newSourceFocusToken: nil)
+        }
+        if transfer.sourceIsDwindle, transfer.targetIsDwindle, let sourceWsId {
+            return transferDwindleWindow(token, from: sourceWsId, to: targetWsId, controller: controller)
+        }
+        if transfer.sourceIsDwindle != transfer.targetIsDwindle, let sourceWsId {
+            return transferMixedWindow(
+                token, from: sourceWsId, to: targetWsId, placement: placement, controller: controller
+            )
         }
         transferNiriWindow(transfer, controller: controller, progress: &progress)
         detachTransferredWindow(transfer, controller: controller, progress: &progress)
@@ -60,42 +77,80 @@ extension WorkspaceNavigationHandler {
         return WindowTransferResult(succeeded: succeeded, newSourceFocusToken: progress.newSourceFocusToken)
     }
 
-    func moveWindowToAdjacentWorkspace(direction: Direction) {
-        guard let controller else { return }
-        guard let token = controller.workspaceManager.selectedManagedToken else { return }
-        guard let sourceWorkspaceId = controller.workspaceManager.workspace(for: token) else { return }
+    private func relocateFloatingWindow(
+        _ token: WindowToken,
+        to workspaceId: WorkspaceDescriptor.ID,
+        controller: WMController
+    ) {
+        let workspaceManager = controller.workspaceManager
+        guard let monitor = workspaceManager.monitor(for: workspaceId),
+              let state = workspaceManager.floatingState(for: token),
+              state.referenceMonitorId != monitor.id,
+              let frame = workspaceManager.resolvedFloatingFrame(for: token, preferredMonitor: monitor)
+        else { return }
+        workspaceManager.updateFloatingGeometry(
+            frame: frame,
+            for: token,
+            referenceMonitor: monitor,
+            restoreToFloating: state.restoreToFloating
+        )
+        controller.layoutRefreshController.enqueueRefresh(
+            .init(
+                kind: .immediateRelayout,
+                reason: .workspaceTransition,
+                affectedWorkspaceIds: [workspaceId],
+                workspaceMonitorRelocations: [
+                    .init(
+                        relocation: WorkspaceFloatingRelocation(workspaceId: workspaceId, token: token, frame: frame),
+                        allowsTerminalRecovery: true
+                    )
+                ]
+            )
+        )
+    }
+
+    @discardableResult
+    func moveWindowToAdjacentWorkspace(direction: Direction) -> ExternalCommandResult {
+        guard let controller, let token = controller.workspaceManager.selectedManagedToken,
+              let sourceWorkspaceId = controller.workspaceManager.workspace(for: token)
+        else { return .notFound }
 
         saveNiriViewportState(for: sourceWorkspaceId)
         guard case let .changed(mutation) = moveWindowToAdjacentWorkspace(
             handle: WindowHandle(id: token),
             direction: direction
-        ) else { return }
+        ) else { return .noChange }
 
         finishWorkspaceMove(mutation)
+        return .executed
     }
 
-    func moveFocusedWindow(toWorkspaceIndex index: Int) {
-        guard let rawWorkspaceID = WorkspaceIDPolicy.rawID(from: max(0, index) + 1) else { return }
-        moveFocusedWindow(toRawWorkspaceID: rawWorkspaceID)
+    @discardableResult
+    func moveFocusedWindow(toWorkspaceIndex index: Int) -> ExternalCommandResult {
+        guard index >= 0, index < Int.max else { return .invalidArguments }
+        return moveFocusedWindow(toRawWorkspaceID: String(index + 1))
     }
 
-    func moveFocusedWindow(toRawWorkspaceID rawWorkspaceID: String) {
+    @discardableResult
+    func moveFocusedWindow(toRawWorkspaceID rawWorkspaceID: String) -> ExternalCommandResult {
         guard let controller,
               let token = controller.workspaceManager.selectedManagedToken,
-              let targetWorkspaceId = controller.workspaceManager.workspaceId(
-                  for: rawWorkspaceID,
-                  createIfMissing: false
-              )
-        else { return }
-        commitWindowMove(handle: WindowHandle(id: token), toWorkspaceId: targetWorkspaceId)
+              let targetWorkspaceId = controller.workspaceManager.workspaceId(named: rawWorkspaceID)
+        else { return .notFound }
+        guard controller.workspaceManager.workspace(for: token) != targetWorkspaceId else { return .noChange }
+        if case .changed = commitWindowMove(handle: WindowHandle(id: token), toWorkspaceId: targetWorkspaceId) {
+            return .executed
+        }
+        return .notFound
     }
 
     @discardableResult
     func commitWindowMove(
         handle: WindowHandle,
-        toWorkspaceId targetWorkspaceId: WorkspaceDescriptor.ID
+        toWorkspaceId targetWorkspaceId: WorkspaceDescriptor.ID,
+        placement: NiriColumnPlacement? = nil
     ) -> StructuralMutationOutcome {
-        let outcome = moveWindow(handle: handle, toWorkspaceId: targetWorkspaceId)
+        let outcome = moveWindow(handle: handle, toWorkspaceId: targetWorkspaceId, placement: placement)
         if case let .changed(mutation) = outcome, let controller {
             let movesSelection = controller.workspaceManager.selectedManagedToken == handle.id
             finishWorkspaceMove(mutation, focusPolicy: movesSelection ? .configured : .retainCurrent)
@@ -106,7 +161,8 @@ extension WorkspaceNavigationHandler {
     @discardableResult
     func moveWindow(
         handle: WindowHandle,
-        toWorkspaceId targetWsId: WorkspaceDescriptor.ID
+        toWorkspaceId targetWsId: WorkspaceDescriptor.ID,
+        placement: NiriColumnPlacement? = nil
     ) -> StructuralMutationOutcome {
         guard let controller,
               controller.workspaceManager.descriptor(for: targetWsId) != nil,
@@ -116,6 +172,9 @@ extension WorkspaceNavigationHandler {
             return .unchanged
         }
         let token = handle.id
+        guard controller.workspaceManager.entry(for: token)?.target.hostedMetadata?.role.parent == nil else {
+            return .unchanged
+        }
 
         guard let currentWorkspaceId = controller.workspaceManager.workspace(for: token),
               currentWorkspaceId != targetWsId
@@ -125,7 +184,8 @@ extension WorkspaceNavigationHandler {
         let transferResult = transferWindowFromSourceEngine(
             token: token,
             from: currentWorkspaceId,
-            to: targetWsId
+            to: targetWsId,
+            placement: placement
         )
         guard transferResult.succeeded else { return .unchanged }
 
@@ -146,7 +206,6 @@ extension WorkspaceNavigationHandler {
                 sourceWorkspaceId: currentWorkspaceId,
                 destinationWorkspaceId: targetWsId,
                 selectedHandle: handle,
-                movedTokens: [token],
                 scrollWorkspaceId: targetViewportState?.hasPendingOffsetAnimation == true ? targetWsId : nil
             )
         )
@@ -234,6 +293,7 @@ extension WorkspaceNavigationHandler {
                     windowNode,
                     from: sourceWsId,
                     to: targetWsId,
+                    placement: transfer.placement,
                     sourceState: &sourceState,
                     targetState: &targetState
                 ) else { return nil }
@@ -277,9 +337,16 @@ extension WorkspaceNavigationHandler {
                     )
                 }
 
-                if (targetIsDwindle || targetIsStack), engine.findNode(for: token, in: sourceWsId) != nil {
+                if targetIsDwindle || targetIsStack,
+                   let currentNode = engine.findNode(for: token, in: sourceWsId)
+                {
+                    let removedColumnIndex = engine.column(of: currentNode)
+                        .flatMap { $0.windowNodes.count == 1 ? engine.columnIndex(of: $0, in: sourceWsId) : nil }
                     controller.workspaceManager.captureDetachedNiriPlacement(for: token, in: sourceWsId)
                     engine.removeWindow(token: token, in: sourceWsId)
+                    if let removedColumnIndex, removedColumnIndex < sourceState.activeColumnIndex {
+                        sourceState.activeColumnIndex -= 1
+                    }
                 }
 
                 if let selectedId = sourceState.selectedNodeId,

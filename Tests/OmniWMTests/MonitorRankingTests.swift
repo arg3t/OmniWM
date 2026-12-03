@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import CoreGraphics
 @testable import OmniWM
@@ -29,7 +29,7 @@ final class MonitorRankingTests: XCTestCase {
         let sorted = Monitor.sortedByPosition([builtIn, dell, lg])
         XCTAssertEqual(
             MonitorRanking.roleOrder(ranking: [], sortedMonitors: sorted).map(\.id),
-            MonitorRanking.defaultOrder(sorted).map(\.id)
+            Self.defaultOrder(sorted).map(\.id)
         )
     }
 
@@ -76,7 +76,7 @@ final class MonitorRankingTests: XCTestCase {
         XCTAssertEqual(
             MonitorRanking.roleOrder(ranking: [stale, OutputId(from: lg)], sortedMonitors: [builtIn, dell, lg])
                 .map(\.displayId),
-            [lg.displayId] + MonitorRanking.defaultOrder([builtIn, dell]).map(\.displayId)
+            [lg.displayId] + Self.defaultOrder([builtIn, dell]).map(\.displayId)
         )
     }
 
@@ -90,6 +90,36 @@ final class MonitorRankingTests: XCTestCase {
         XCTAssertEqual(
             MonitorRanking.effectiveRanks(ranking: ranking, monitors: [builtIn, dell, lg]),
             [0, 1, nil, 2]
+        )
+    }
+
+    func testSingleRoleSkipsRepeatedDisconnectedAndAmbiguousRankEntries() {
+        let twin = Self.makeMonitor(
+            id: lg.displayId + 1,
+            x: lg.frame.maxX,
+            name: dell.name,
+            uuid: "44444444-4444-4444-4444-444444444444"
+        )
+        let primary = Self.makeMonitor(
+            id: builtIn.displayId,
+            x: builtIn.frame.minX,
+            name: builtIn.name,
+            uuid: builtIn.displayUUID,
+            isMain: true
+        )
+        let monitors = [primary, dell, twin, lg]
+        let ranking = [
+            OutputId(displayUUID: "99999999-9999-9999-9999-999999999999", name: builtIn.name),
+            OutputId(name: dell.name), OutputId(from: lg), OutputId(from: lg)
+        ]
+        XCTAssertEqual(MonitorDescription.main.resolveMonitor(sortedMonitors: monitors, ranking: ranking)?.id, lg.id)
+        XCTAssertEqual(
+            MonitorDescription.secondary.resolveMonitor(sortedMonitors: monitors, ranking: ranking)?.id,
+            primary.id
+        )
+        XCTAssertEqual(
+            MonitorDescription.tertiary.resolveMonitor(sortedMonitors: monitors, ranking: ranking)?.id,
+            dell.id
         )
     }
 
@@ -119,19 +149,19 @@ final class MonitorRankingTests: XCTestCase {
 
         XCTAssertEqual(
             MonitorDescription.tertiary.resolveMonitor(sortedMonitors: sorted)?.id,
-            MonitorRanking.defaultOrder(sorted)[2].id
+            Self.defaultOrder(sorted)[2].id
         )
         let twoDisplays = Monitor.sortedByPosition([builtIn, dell])
         XCTAssertNil(MonitorDescription.tertiary.resolveMonitor(sortedMonitors: twoDisplays))
     }
 
-    func testTertiaryWorkspaceAssignmentRoundTripsThroughTOML() throws {
+    func testTertiaryWorkspaceAssignmentRoundTripsThroughLuau() throws {
         var export = SettingsExport.defaults()
         export.workspaceConfigurations[0].monitorAssignment = .tertiary
 
-        let data = try SettingsTOMLCodec.encode(export)
+        let data = try SettingsLuauDocument.initialSource(export)
         XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("type = \"tertiary\""))
-        XCTAssertEqual(try SettingsTOMLCodec.decode(data).workspaceConfigurations[0].monitorAssignment, .tertiary)
+        XCTAssertEqual(try SettingsLuauFixture.decode(data).workspaceConfigurations[0].monitorAssignment, .tertiary)
         XCTAssertEqual(MonitorAssignment.tertiary.toMonitorDescription(), .tertiary)
         XCTAssertEqual(MonitorAssignment.tertiary.displayName, "Tertiary")
     }
@@ -143,7 +173,7 @@ final class MonitorRankingTests: XCTestCase {
         XCTAssertEqual(MonitorDescription.main.resolveMonitor(sortedMonitors: sorted, ranking: ranking)?.displayId, 3)
         XCTAssertEqual(
             MonitorDescription.secondary.resolveMonitor(sortedMonitors: sorted, ranking: ranking)?.id,
-            MonitorRanking.defaultOrder(sorted).first(where: { $0.displayId != 3 })?.id
+            Self.defaultOrder(sorted).first(where: { $0.displayId != 3 })?.id
         )
     }
 
@@ -230,6 +260,57 @@ final class MonitorRankingTests: XCTestCase {
         XCTAssertTrue(MonitorRanking.addable(connected: monitors, ranking: ranking).isEmpty)
     }
 
+    func testMainDisplayIdPrefersNativeIdWithoutReadingScreens() {
+        let mainDisplayId = Monitor.mainDisplayId(native: 7) {
+            XCTFail("The origin screen was read although the native main display id is available")
+            return 9
+        }
+
+        XCTAssertEqual(mainDisplayId, 7)
+        XCTAssertTrue(Monitor.isMain(displayId: 7, frame: Self.frame(x: 1440), mainDisplayId: mainDisplayId))
+        XCTAssertFalse(Monitor.isMain(displayId: 8, frame: Self.frame(x: 0), mainDisplayId: mainDisplayId))
+    }
+
+    func testMainDisplayIdFallsBackToOriginScreenWhenNativeIdIsZero() {
+        let mainDisplayId = Monitor.mainDisplayId(native: 0) { 9 }
+
+        XCTAssertEqual(mainDisplayId, 9)
+        XCTAssertTrue(Monitor.isMain(displayId: 9, frame: Self.frame(x: 1440), mainDisplayId: mainDisplayId))
+        XCTAssertFalse(Monitor.isMain(displayId: 8, frame: Self.frame(x: 0), mainDisplayId: mainDisplayId))
+    }
+
+    func testIsMainFallsBackToFrameOriginWithoutAnyMainDisplayId() {
+        let mainDisplayId = Monitor.mainDisplayId(native: 0) { nil }
+
+        XCTAssertNil(mainDisplayId)
+        XCTAssertTrue(Monitor.isMain(displayId: 8, frame: Self.frame(x: 0), mainDisplayId: mainDisplayId))
+        XCTAssertFalse(Monitor.isMain(displayId: 9, frame: Self.frame(x: 1440), mainDisplayId: mainDisplayId))
+    }
+
+    func testDefaultOrderUsesSampledMainStatus() {
+        let monitors = [builtIn, dell, lg].map { monitor in
+            Self.makeMonitor(
+                id: monitor.displayId,
+                x: monitor.frame.minX,
+                name: monitor.name,
+                uuid: monitor.displayUUID,
+                isMain: monitor.id == dell.id
+            )
+        }
+
+        XCTAssertEqual(MonitorRanking.roleOrder(ranking: [], sortedMonitors: monitors).map(\.displayId), [2, 1, 3])
+    }
+
+    func testAmbiguousUUIDDiscardKeepsMainStatus() {
+        let display = Self.makeMonitor(id: 2, x: 1440, name: dell.name, uuid: dell.displayUUID, isMain: false)
+        let twin = Self.makeMonitor(id: 4, x: 7440, name: dell.name, uuid: dell.displayUUID, isMain: true)
+
+        let monitors = Monitor.discardingAmbiguousDisplayUUIDs(in: [display, twin])
+
+        XCTAssertEqual(monitors.map(\.displayUUID), [nil, nil])
+        XCTAssertEqual(monitors.map(\.isMain), [false, true])
+    }
+
     func testRoleNames() {
         XCTAssertEqual(MonitorRanking.roleName(forRank: 0), "Main")
         XCTAssertEqual(MonitorRanking.roleName(forRank: 1), "Secondary")
@@ -249,16 +330,31 @@ final class MonitorRankingTests: XCTestCase {
         XCTAssertEqual(MonitorRanking.removing(names, at: 3), names)
     }
 
-    private static func makeMonitor(id: CGDirectDisplayID, x: CGFloat, name: String, uuid: String?) -> Monitor {
-        let frame = CGRect(x: x, y: 0, width: 1440, height: 900)
-        return Monitor(
+    private static func defaultOrder(_ sortedMonitors: [Monitor]) -> [Monitor] {
+        guard let main = sortedMonitors.first(where: \.isMain) else { return sortedMonitors }
+        return [main] + sortedMonitors.filter { $0.id != main.id }
+    }
+
+    private static func makeMonitor(
+        id: CGDirectDisplayID,
+        x: CGFloat,
+        name: String,
+        uuid: String?,
+        isMain: Bool? = nil
+    ) -> Monitor {
+        Monitor(
             id: Monitor.ID(displayId: id),
             displayId: id,
-            frame: frame,
-            visibleFrame: frame,
+            frame: frame(x: x),
+            visibleFrame: frame(x: x),
             hasNotch: false,
             name: name,
-            displayUUID: uuid
+            displayUUID: uuid,
+            isMain: isMain
         )
+    }
+
+    private static func frame(x: CGFloat) -> CGRect {
+        CGRect(x: x, y: 0, width: 1440, height: 900)
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import Carbon
@@ -8,7 +8,7 @@ import XCTest
 
 @MainActor
 final class CommandPaletteLauncherTests: XCTestCase {
-    private final class Recorder {
+    final class Recorder {
         var fileSubmissions: [(
             query: String,
             publish: @MainActor (Int, [LauncherSection<LauncherFileResult>]) -> Void
@@ -25,10 +25,17 @@ final class CommandPaletteLauncherTests: XCTestCase {
         var completions: [@MainActor @Sendable (String?) -> Void] = []
         var recorded: [String] = []
         var failures: [String] = []
+        var removalRequests: [LauncherEntry] = []
+        var removalReplies: [@MainActor (Bool) -> Void] = []
     }
 
-    private func makeFixture(mode: CommandPaletteMode, recorder: Recorder) -> CommandPaletteFocusFixture {
+    func makeFixture(
+        mode: CommandPaletteMode, recorder: Recorder, layout: [UInt16: UInt16] = [:]
+    ) -> CommandPaletteFocusFixture {
         CommandPaletteFocusFixture(initialMode: mode) { environment in
+            environment.presentationShortcuts = { controller in
+                PresentationShortcuts(bindings: controller.settings.hotkeyBindings, layout: layout)
+            }
             environment.submitFileSearch = { _, query, _, _, publish in
                 recorder.fileSubmissions.append((query, publish))
             }
@@ -49,10 +56,14 @@ final class CommandPaletteLauncherTests: XCTestCase {
             environment.revealInFinder = { recorder.revealed.append($0) }
             environment.recordLauncherLaunch = { _, targetID, _, _ in recorder.recorded.append(targetID) }
             environment.presentCommandFailure = { recorder.failures.append($0) }
+            environment.confirmLauncherEntryRemoval = { entry, _, _, reply in
+                recorder.removalRequests.append(entry)
+                recorder.removalReplies.append(reply)
+            }
         }
     }
 
-    private func fileSection(_ names: [String]) -> [LauncherSection<LauncherFileResult>] {
+    func fileSection(_ names: [String]) -> [LauncherSection<LauncherFileResult>] {
         [LauncherSection(
             id: .results,
             title: "Results",
@@ -60,7 +71,7 @@ final class CommandPaletteLauncherTests: XCTestCase {
         )]
     }
 
-    private func key(_ keyCode: Int, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+    func key(_ keyCode: Int, _ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
@@ -86,6 +97,154 @@ final class CommandPaletteLauncherTests: XCTestCase {
         XCTAssertGreaterThan(recorder.fileStops, 0)
         fixture.palette.show(wmController: fixture.controller)
         XCTAssertEqual(recorder.fileSubmissions.map(\.query), ["", ""])
+    }
+
+    func testRevealOfSavedShellCommandDoesNotRunIt() throws {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        var entry = LauncherEntry()
+        entry.name = "Saved command"
+        entry.command = "false"
+        fixture.controller.settings.launcher.entries = [entry]
+        _ = try fixture.show()
+        fixture.palette.selectLauncherFilter(.saved)
+        XCTAssertEqual(fixture.palette.selectedItemID, .launcherEntry(entry.id))
+        XCTAssertNil(fixture.palette.resolvedSelectionAction(for: .reveal))
+        XCTAssertNotNil(fixture.palette.resolvedSelectionAction(for: .primary))
+    }
+
+    func testSavedListNavigationDoesNotUsePreviousGridColumnCount() throws {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        let entries = (0 ..< 10).map { index in
+            var entry = LauncherEntry()
+            entry.name = "Entry \(index)"
+            entry.command = "true"
+            return entry
+        }
+        fixture.controller.settings.launcher.entries = entries
+        _ = try fixture.show()
+        fixture.palette.selectLauncherFilter(.saved)
+        fixture.palette.launcherColumnCount = 7
+        XCTAssertTrue(fixture.palette.handleKeyDown(try key(kVK_DownArrow, "")))
+        XCTAssertEqual(fixture.palette.selectedItemID, .launcherEntry(entries[1].id))
+    }
+
+    func testRemovingSavedAppRestoresItsDiscoveredResult() throws {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        var entry = LauncherEntry()
+        entry.kind = .application
+        entry.path = ApplicationCatalogFilter.finderPath
+        entry.name = "Saved Finder"
+        fixture.controller.settings.launcher.entries = [entry]
+        _ = try fixture.show()
+        let item = LauncherApplicationResult(
+            bundleURL: URL(fileURLWithPath: entry.path), bundleIdentifier: "com.apple.finder", displayName: "Finder"
+        )
+        recorder.appSubmissions[0].publish(
+            fixture.palette.launcherRequestGeneration, [LauncherSection(id: .all, title: "", items: [item])], []
+        )
+        XCTAssertTrue(fixture.palette.displayedApplicationSections.isEmpty)
+        fixture.palette.removeLauncherEntry(entry.id)
+        XCTAssertEqual(recorder.removalRequests, [entry])
+        XCTAssertEqual(fixture.controller.settings.launcher.entries, [entry])
+        XCTAssertTrue(fixture.palette.displayedApplicationSections.isEmpty)
+        XCTAssertTrue(fixture.palette.isPresentingModalPrompt)
+        fixture.palette.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertTrue(fixture.palette.isVisible)
+        recorder.removalReplies[0](false)
+        XCTAssertEqual(fixture.controller.settings.launcher.entries, [entry])
+        XCTAssertFalse(fixture.palette.isPresentingModalPrompt)
+        fixture.palette.removeLauncherEntry(entry.id)
+        recorder.removalReplies[1](true)
+        XCTAssertTrue(fixture.controller.settings.launcher.entries.isEmpty)
+        XCTAssertFalse(fixture.palette.isPresentingModalPrompt)
+        XCTAssertEqual(fixture.palette.currentSelectionList(), [.application(.all, item.id)])
+    }
+
+    func testSavedAppHidesItsDiscoveredResultOnlyWhileTheSavedEntryIsShown() throws {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        var entry = LauncherEntry()
+        entry.kind = .application
+        entry.path = ApplicationCatalogFilter.finderPath
+        entry.name = "Work Browser"
+        fixture.controller.settings.launcher.entries = [entry]
+        _ = try fixture.show()
+        fixture.palette.searchText = "Files"
+        let item = LauncherApplicationResult(
+            bundleURL: URL(fileURLWithPath: entry.path), bundleIdentifier: "com.apple.finder", displayName: "Files"
+        )
+        try XCTUnwrap(recorder.appSubmissions.last).publish(
+            fixture.palette.launcherRequestGeneration, [LauncherSection(id: .all, title: "", items: [item])], []
+        )
+        XCTAssertTrue(fixture.palette.launcherSavedEntries.isEmpty)
+        XCTAssertEqual(fixture.palette.currentSelectionList(), [.application(.all, item.id)])
+    }
+
+    func testSettingsCanConfirmRemovalWhilePaletteIsClosed() {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        var entry = LauncherEntry()
+        entry.name = "Saved command"
+        entry.command = "true"
+        let settings = fixture.controller.settings
+        settings.launcher.entries = [entry]
+        fixture.palette.removeLauncherEntry(entry.id, settings: settings)
+        XCTAssertEqual(recorder.removalRequests, [entry])
+        XCTAssertEqual(settings.launcher.entries, [entry])
+        recorder.removalReplies[0](true)
+        XCTAssertTrue(settings.launcher.entries.isEmpty)
+    }
+
+    func testConfirmationDoesNotRemoveAnEntryChangedWhilePromptWasOpen() throws {
+        let recorder = Recorder()
+        let fixture = makeFixture(mode: .applications, recorder: recorder)
+        defer { fixture.cleanup() }
+        var entry = LauncherEntry()
+        entry.name = "Saved command"
+        entry.command = "true"
+        fixture.controller.settings.launcher.entries = [entry]
+        _ = try fixture.show()
+        fixture.palette.removeLauncherEntry(entry.id)
+        entry.command = "printf updated"
+        fixture.controller.settings.launcher.entries = [entry]
+        recorder.removalReplies[0](true)
+        XCTAssertEqual(fixture.controller.settings.launcher.entries, [entry])
+        XCTAssertFalse(fixture.palette.isPresentingModalPrompt)
+    }
+
+    func testRemovalAlertNamesTheEntryAndHasSafeCancelAndExplicitRemove() {
+        var entry = LauncherEntry()
+        entry.name = "Build Project"
+        let alert = LauncherEntryRemovalPrompt.makeAlert(entry: entry, clearsShortcut: false)
+        XCTAssertEqual(alert.messageText, "Remove “Build Project”?")
+        XCTAssertEqual(
+            alert.informativeText,
+            String(localized: "This removes the saved launcher entry. Your apps and script files stay on disk.")
+        )
+        XCTAssertEqual(alert.buttons.map(\.title), [String(localized: "Cancel"), String(localized: "Remove")])
+        XCTAssertEqual(alert.buttons[0].keyEquivalent, "\u{1b}")
+        XCTAssertTrue(alert.buttons[1].hasDestructiveAction)
+        XCTAssertTrue(alert.buttons[1].keyEquivalent.isEmpty)
+        XCTAssertNil(alert.window.defaultButtonCell)
+    }
+
+    func testRemovalAlertSaysWhenTheShortcutIsClearedToo() {
+        var entry = LauncherEntry()
+        entry.name = "Finder"
+        XCTAssertEqual(
+            LauncherEntryRemovalPrompt.makeAlert(entry: entry, clearsShortcut: true).informativeText,
+            String(
+                localized: "This removes the saved launcher entry and clears its keyboard shortcut. Your apps and script files stay on disk."
+            )
+        )
     }
 
     func testStalePublicationIsIgnoredAndCurrentOneSelectsFirstResult() throws {
@@ -154,37 +313,39 @@ final class CommandPaletteLauncherTests: XCTestCase {
 
         fixture.palette.selectLauncherChip(chip)
         XCTAssertEqual(fixture.palette.selectedFileChip?.id, chip.id)
-        XCTAssertTrue(fixture.palette.handleLauncherKeyDown(try key(kVK_Delete, "\u{7f}"), relevantModifiers: []))
+        XCTAssertTrue(fixture.palette.handleKeyDown(try key(kVK_Delete, "\u{7f}")))
         XCTAssertNil(fixture.palette.selectedFileChip)
     }
 
-    func testRevealAndPreviewShortcutsFollowTheTypedCharacter() throws {
+    func testRevealAndPreviewDefaultsFollowTheFixtureLayout() throws {
         let recorder = Recorder()
-        let fixture = makeFixture(mode: .files, recorder: recorder)
+        let defaultPreview = try CommandPaletteTestShortcuts.chord(.togglePreview)
+        let defaultReveal = try CommandPaletteTestShortcuts.chord(.reveal)
+        let mappedPreview = KeyBinding(keyCode: UInt32(kVK_ANSI_Z), modifiers: defaultPreview.modifiers)
+        let mappedReveal = KeyBinding(keyCode: UInt32(kVK_ANSI_P), modifiers: defaultReveal.modifiers)
+        let layout = [
+            UInt16(defaultPreview.keyCode): KeyboardLayoutKeyCode.letter("z"),
+            UInt16(defaultReveal.keyCode): KeyboardLayoutKeyCode.letter("p"),
+            UInt16(mappedPreview.keyCode): KeyboardLayoutKeyCode.letter("y"),
+            UInt16(mappedReveal.keyCode): KeyboardLayoutKeyCode.letter("r")
+        ]
+        let fixture = makeFixture(mode: .files, recorder: recorder, layout: layout)
         defer { fixture.cleanup() }
         _ = try fixture.show()
-        recorder.fileSubmissions[0].publish(fixture.palette.launcherRequestGeneration, fileSection(["a.txt"]))
+        let results = fileSection(["a.txt"])
+        try XCTUnwrap(recorder.fileSubmissions.last).publish(fixture.palette.launcherRequestGeneration, results)
 
-        XCTAssertFalse(fixture.palette.handleLauncherKeyDown(
-            try key(kVK_ANSI_R, "p", .command),
-            relevantModifiers: .command
-        ))
-        XCTAssertTrue(fixture.palette.handleLauncherKeyDown(
-            try key(kVK_ANSI_Z, "y", .command),
-            relevantModifiers: .command
-        ))
+        XCTAssertFalse(fixture.palette.handleKeyDown(try CommandPaletteTestShortcuts.event(defaultReveal)))
+        XCTAssertTrue(fixture.palette.handleKeyDown(try CommandPaletteTestShortcuts.event(mappedPreview)))
         XCTAssertTrue(fixture.palette.isLauncherPreviewVisible)
 
         fixture.palette.searchText = "a"
         XCTAssertTrue(fixture.palette.isLauncherPreviewVisible)
-        XCTAssertTrue(fixture.palette.handleLauncherKeyDown(try key(kVK_Escape, "\u{1b}"), relevantModifiers: []))
+        XCTAssertTrue(fixture.palette.handleKeyDown(try key(kVK_Escape, "\u{1b}")))
         XCTAssertFalse(fixture.palette.isLauncherPreviewVisible)
 
-        recorder.fileSubmissions[1].publish(fixture.palette.launcherRequestGeneration, fileSection(["a.txt"]))
-        XCTAssertTrue(fixture.palette.handleLauncherKeyDown(
-            try key(kVK_ANSI_P, "r", .command),
-            relevantModifiers: .command
-        ))
-        XCTAssertEqual(recorder.revealed, [URL(fileURLWithPath: "/tmp/a.txt")])
+        try XCTUnwrap(recorder.fileSubmissions.last).publish(fixture.palette.launcherRequestGeneration, results)
+        XCTAssertTrue(fixture.palette.handleKeyDown(try CommandPaletteTestShortcuts.event(mappedReveal)))
+        XCTAssertEqual(recorder.revealed, results.flatMap { $0.items.map(\.fileURL) })
     }
 }

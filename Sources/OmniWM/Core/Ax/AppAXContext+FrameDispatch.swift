@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Copyright (C) 2026 BarutSRB — https://github.com/OmniNull/OmniWM
+// Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
 import AppKit
 import ApplicationServices
@@ -7,6 +7,13 @@ import Dispatch
 import Foundation
 
 extension AppAXContext {
+    func unsuppressFrameWrites(for windowIds: [Int]) {
+        guard !windowIds.isEmpty else { return }
+        for windowId in windowIds {
+            frameDelivery.unsuppressFrameWrite(for: windowId)
+        }
+    }
+
     func setClosingFramesBatch(_ frames: [AXClosingFrameTarget]) {
         guard let thread = axThread, !frames.isEmpty else { return }
         if let drain = frameDelivery.enqueueClosingFrames(frames) {
@@ -139,10 +146,10 @@ extension AppAXContext {
             scheduleOnMainRunLoop { [weak self] in
                 guard let self else { return }
                 if let nextDrain = frameDelivery.finishClosingFrames(
-                    batchId: batchId, drainId: drain.id,
-                    cancelledCount: cancelledCount
-                ),
-                    let nextThread = self.axThread
+                       batchId: batchId, drainId: drain.id,
+                       cancelledCount: cancelledCount
+                   ),
+                   let nextThread = self.axThread
                 {
                     scheduleClosingFrameDrain(nextDrain, on: nextThread)
                 }
